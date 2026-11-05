@@ -3,6 +3,7 @@
 #define AVCODEC_ASYNC_H
 
 #include <stdint.h>
+#include <stddef.h>
 #include "avcodec.h"
 #include "early_output.h"
 
@@ -25,6 +26,41 @@ typedef struct AVCodecAsyncAutoStats {
     uint64_t increases, decreases, probe_rollbacks, budget_waits, completed;
 } AVCodecAsyncAutoStats;
 
+/* Additive, size-checked diagnostics. The API-2 stats layouts stay unchanged. */
+#define AVCODEC_ASYNC_CONTROL_VERSION 1
+#define AVCODEC_ASYNC_CONTROL_HISTORY 16
+enum AVCodecAsyncBlockReason {
+    AVCODEC_ASYNC_RUN, AVCODEC_ASYNC_INPUT, AVCODEC_ASYNC_LIMIT,
+    AVCODEC_ASYNC_SETUP, AVCODEC_ASYNC_BUDGET, AVCODEC_ASYNC_OUTPUT,
+    AVCODEC_ASYNC_DRAIN
+};
+enum AVCodecAsyncControlDecision {
+    AVCODEC_ASYNC_HOLD, AVCODEC_ASYNC_TRY_UP, AVCODEC_ASYNC_KEEP_UP,
+    AVCODEC_ASYNC_UNDO_UP, AVCODEC_ASYNC_TRY_DOWN, AVCODEC_ASYNC_KEEP_DOWN,
+    AVCODEC_ASYNC_UNDO_DOWN, AVCODEC_ASYNC_INTERRUPTED
+};
+typedef struct AVCodecAsyncControlEvent {
+    uint64_t sequence;
+    int64_t monotonic_us;
+    int previous, target, decision;
+    int64_t window_us, limit_wait_us, mean_task_us, oldest_task_us;
+    uint64_t retired;
+} AVCodecAsyncControlEvent;
+typedef struct AVCodecAsyncControlStats {
+    int version, block_reason, probe_direction, event_count;
+    uint64_t event_sequence, limit_wait_us, setup_wait_us, budget_wait_us, output_wait_us, retired;
+    int64_t packet_wait_us, oldest_task_us;
+    AVCodecAsyncControlEvent events[AVCODEC_ASYNC_CONTROL_HISTORY];
+} AVCodecAsyncControlStats;
+
+/** Coordinator snapshot, events in oldest-to-newest order. size must equal
+ * sizeof(*stats); unsupported layouts return EINVAL without writing. Events
+ * and durations are lifetime counters; flush discards the current trial/window.
+ * Task delay is accepted packet -> ordered task retirement, not frame latency.
+ * Event history is bounded; sequence gaps expose overwritten decisions. */
+int avcodec_async_get_control_stats(AVCodecAsyncContext *ctx,
+                                  AVCodecAsyncControlStats *stats, size_t size);
+
 /**
  * Allocate a cooperative unfinished-task budget, with 1..256 slots (0 chooses
  * about 3/4 of av_cpu_count(), at least one). NULL name is process-local; share
@@ -44,8 +80,9 @@ void avcodec_async_budget_free(AVCodecAsyncBudget **budget);
  * Allocation never changes. Target bounds are clamped to the budget capacity.
  * NULL budget uses
  * one process-wide default; explicit budgets are retained by reference.
- * Budget waits occur only on the coordinator. Growth uses queue pressure and
- * completion-rate trials; low demand shrinks slowly. No hard latency, optimal
+ * Budget waits occur only on the coordinator. Growth uses real limit-blocked
+ * packet time and reversible +1 trials; stable demand also permits -1 trials.
+ * A trial needs enough samples and excludes old-target transition work. No hard latency, optimal
  * throughput or cross-process fairness guarantee; queues/EAGAIN remain bounded.
  */
 int avcodec_async_enable_auto(AVCodecAsyncContext *ctx, int minimum,

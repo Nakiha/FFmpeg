@@ -47,6 +47,8 @@
 #include "libavutil/mem.h"
 #include "libavutil/opt.h"
 #include "libavutil/thread.h"
+#include "libavutil/time.h"
+#include "async_control.h"
 
 enum {
     /// Set when the thread is awaiting a packet.
@@ -114,6 +116,7 @@ typedef struct PerThreadContext {
 
     atomic_int debug_threads;       ///< Set if the FF_DEBUG_THREADS option is set.
     int async_drain;               ///< Coordinator-owned task metadata.
+    int64_t async_queued_us;       ///< Accepted input -> ordered task retirement.
 } PerThreadContext;
 
 /**
@@ -151,6 +154,9 @@ typedef struct FrameThreadContext {
     int async_input_eof;
     int async_drain_done;
     int async_limit;
+    int async_block;
+    int64_t async_next_us;
+    uint64_t async_retired, async_delay_us;
     int (*async_acquire)(void *);
     atomic_int async_active;
     atomic_int async_peak_active;
@@ -709,6 +715,8 @@ void ff_thread_async_control(AVCodecContext *avctx, int limit, int (*acquire)(vo
 void ff_thread_async_status(AVCodecContext *avctx, FFThreadAsyncStatus *status)
 {
     FrameThreadContext *fctx = avctx->internal->thread_ctx;
+    int64_t now = av_gettime_relative();
+    int64_t oldest = fctx->async_next_us;
     status->pending = fctx->async_pending;
     status->busy = 0;
     /* Only the coordinator can change READY -> SETTING_UP. Workers can only
@@ -717,6 +725,36 @@ void ff_thread_async_status(AVCodecContext *avctx, FFThreadAsyncStatus *status)
     for (int i = 0; i < avctx->thread_count; i++)
         status->busy += atomic_load_explicit(&fctx->threads[i].state, memory_order_acquire) != STATE_INPUT_READY;
     status->completed = atomic_load_explicit(&fctx->async_completed, memory_order_relaxed);
+    status->retired = fctx->async_retired;
+    status->delay_us = fctx->async_delay_us;
+    status->waiting_us = fctx->next_pkt->data && fctx->async_next_us ? now - fctx->async_next_us :
+                         avctx->internal->buffer_pkt->data && avctx->internal->async_buffer_us ?
+                         now - avctx->internal->async_buffer_us : 0;
+    for (int i = 0; i < fctx->async_pending; i++) {
+        int64_t queued = fctx->threads[(fctx->next_finished + i) % avctx->thread_count].async_queued_us;
+        if (queued && (!oldest || queued < oldest)) oldest = queued;
+    }
+    if (avctx->internal->buffer_pkt->data && avctx->internal->async_buffer_us &&
+        (!oldest || avctx->internal->async_buffer_us < oldest))
+        oldest = avctx->internal->async_buffer_us;
+    status->oldest_us = oldest ? now - oldest : 0;
+    status->block = FF_ASYNC_INPUT;
+    if (fctx->async_input_eof) status->block = FF_ASYNC_DRAIN;
+    else if (fctx->df.nb_f || fctx->result || avctx->internal->buffer_frame->buf[0] ||
+             (fctx->async_pending && atomic_load_explicit(
+                 &fctx->threads[fctx->next_finished].state, memory_order_acquire) == STATE_INPUT_READY))
+        status->block = FF_ASYNC_RUN; /* Retirement can immediately free a slot. */
+    /* These native codecs have a null input BSF. A positive buffer_pkt is a
+     * real accepted AU, even when the limit prevented ff_decode_get_packet.
+     * Do not prefetch early and inadvertently add another buffering slot. */
+    else if (fctx->next_pkt->data || avctx->internal->buffer_pkt->data) {
+        if (fctx->prev_thread && atomic_load(&fctx->prev_thread->state) == STATE_SETTING_UP)
+            status->block = FF_ASYNC_SETUP;
+        else if (fctx->async_pending >= fctx->async_limit)
+            status->block = FF_ASYNC_LIMIT;
+        else status->block = fctx->async_block == FF_ASYNC_BUDGET && fctx->next_pkt->data ?
+                             FF_ASYNC_BUDGET : FF_ASYNC_RUN;
+    }
 }
 
 int ff_thread_async_receive(AVCodecContext *avctx, AVFrame *frame)
@@ -750,6 +788,11 @@ int ff_thread_async_receive(AVCodecContext *avctx, AVFrame *frame)
                     FFSWAP(DecodedFrames, fctx->df, p->df);
                 fctx->next_finished = (fctx->next_finished + 1) % avctx->thread_count;
                 fctx->async_pending--;
+                if (!p->async_drain && p->async_queued_us) {
+                    fctx->async_retired++;
+                    fctx->async_delay_us += av_gettime_relative() - p->async_queued_us;
+                }
+                p->async_queued_us = 0;
                 if (fctx->result == AVERROR_EOF) {
                     fctx->async_drain_done = 1;
                     fctx->result = 0;
@@ -759,25 +802,39 @@ int ff_thread_async_receive(AVCodecContext *avctx, AVFrame *frame)
         }
         if (fctx->async_drain_done)
             return fctx->async_pending ? AVERROR(EAGAIN) : AVERROR_EOF;
-        if (fctx->async_pending >= fctx->async_limit ||
-            (fctx->prev_thread && atomic_load(&fctx->prev_thread->state) == STATE_SETTING_UP))
+        /* Preserve the original buffering/dispatch order. Status distinguishes
+         * a real buffered AU from an empty receive at this same limit. */
+        if (fctx->prev_thread && atomic_load(&fctx->prev_thread->state) == STATE_SETTING_UP) {
+            fctx->async_block = FF_ASYNC_SETUP;
             return AVERROR(EAGAIN);
-
+        }
+        if (fctx->async_pending >= fctx->async_limit) {
+            fctx->async_block = FF_ASYNC_LIMIT;
+            return AVERROR(EAGAIN);
+        }
         if (!pkt->data && !fctx->async_input_eof) {
             ret = ff_decode_get_packet(avctx, pkt);
             if (ret == AVERROR_EOF)
                 fctx->async_input_eof = 1;
             else if (ret < 0)
                 return ret;
+            if (pkt->data) {
+                if (avctx->internal->async_buffer_us <= 0)
+                    return AVERROR_BUG;
+                fctx->async_next_us = avctx->internal->async_buffer_us;
+            }
         }
         {
             PerThreadContext *p = &fctx->threads[fctx->next_decoding];
             if (fctx->async_acquire) {
                 ret = fctx->async_acquire(fctx->async_opaque);
-                if (ret <= 0)
+                if (ret <= 0) {
+                    fctx->async_block = FF_ASYNC_BUDGET;
                     return ret < 0 ? ret : AVERROR(EAGAIN);
+                }
             }
             p->async_drain = fctx->async_input_eof;
+            p->async_queued_us = p->async_drain ? 0 : fctx->async_next_us;
             ret = submit_packet(p, avctx, pkt);
             if (ret < 0)
                 return ret;
@@ -785,6 +842,8 @@ int ff_thread_async_receive(AVCodecContext *avctx, AVFrame *frame)
             fctx->async_pending++;
             update_peak(&fctx->async_peak_pending, fctx->async_pending);
             av_packet_unref(pkt);
+            fctx->async_next_us = 0;
+            fctx->async_block = FF_ASYNC_RUN;
         }
     }
     /* The coordinator retries after a progress-generation change. */
@@ -1167,12 +1226,16 @@ av_cold void ff_thread_flush(AVCodecContext *avctx)
     fctx->result = 0;
 
     fctx->async_pending = 0;
+    fctx->async_next_us = 0;
+    fctx->async_block = FF_ASYNC_INPUT;
+    avctx->internal->async_submit_us = avctx->internal->async_buffer_us = 0;
     fctx->async_input_eof = 0;
     fctx->async_drain_done = 0;
     for (i = 0; i < avctx->thread_count; i++) {
         PerThreadContext *p = &fctx->threads[i];
 
         decoded_frames_flush(&p->df);
+        p->async_queued_us = 0;
         p->result = 0;
 
         avcodec_flush_buffers(p->avctx);

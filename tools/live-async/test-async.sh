@@ -13,6 +13,7 @@ case "$(uname -s)" in *NT*) probe="$probe.exe"; baseline_dir="$source_root/../re
 baseline_dir=${FFMPEG_LIVE_BASELINE_RESULT_DIR:-$baseline_dir}
 export FFMPEG_LIVE_INSTALL_DIR="$install_dir"
 bash "$source_root/tools/live-async/compile-probes.sh"
+"$install_dir/bin/auto_control_test"
 run_probe() { timeout --kill-after=5s 45s "$probe" "$@"; }
 
 for codec in h264 hevc; do

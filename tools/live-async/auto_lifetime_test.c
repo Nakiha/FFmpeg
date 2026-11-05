@@ -18,6 +18,62 @@ static int gated_buffer(AVCodecContext *ctx, AVFrame *frame, int flags)
     return avcodec_default_get_buffer2(ctx, frame, flags);
 }
 
+/* A full limit without another AU is not pressure. With a second AU, a
+ * get_buffer2 gate is SETUP pressure, which another slot cannot resolve. */
+static int dispatch_reasons(const Input *input)
+{
+    AVCodecContext *ctx = avcodec_alloc_context3(input->decoder);
+    AVCodecAsyncContext *owner = NULL;
+    AVCodecAsyncBudget *budget = NULL;
+    AVCodecAsyncControlStats stats;
+    AVFrame *frame = av_frame_alloc();
+    int ret = AVERROR(ENOMEM);
+    int64_t deadline;
+    atomic_store(&gate_closed, 1); atomic_store(&gate_entered, 0);
+    if (!ctx || !frame) goto end;
+    if ((ret = avcodec_parameters_to_context(ctx, input->parameters)) < 0) goto end;
+    ctx->thread_count = 4; ctx->thread_type = FF_THREAD_FRAME; ctx->get_buffer2 = gated_buffer;
+    if ((ret = avcodec_open2(ctx, input->decoder, NULL)) < 0 ||
+        (ret = avcodec_async_create(&owner, &ctx, 1, NULL, NULL)) < 0 ||
+        (ret = avcodec_async_budget_create(&budget, 4, NULL)) < 0 ||
+        (ret = avcodec_async_enable_auto(owner, 1, budget)) < 0 ||
+        (ret = avcodec_async_send_packet(owner, input->packet)) < 0) goto end;
+    deadline = av_gettime_relative() + 3000000;
+    while (!atomic_load(&gate_entered) && av_gettime_relative() < deadline) av_usleep(1000);
+    if (!atomic_load(&gate_entered)) { ret = AVERROR_BUG; goto end; }
+    av_usleep(150000);
+    if ((ret = avcodec_async_get_control_stats(owner, &stats, sizeof(stats))) < 0) goto end;
+    if (stats.limit_wait_us || stats.block_reason != AVCODEC_ASYNC_INPUT) { ret = AVERROR_BUG; goto end; }
+    stats.version = -1;
+    if (avcodec_async_get_control_stats(owner, &stats, sizeof(stats) - 1) != AVERROR(EINVAL) ||
+        stats.version != -1) { ret = AVERROR_BUG; goto end; }
+    if ((ret = avcodec_async_send_packet(owner, input->packet)) < 0) goto end;
+    deadline = av_gettime_relative() + 3000000;
+    do {
+        avcodec_async_get_control_stats(owner, &stats, sizeof(stats));
+        if (stats.setup_wait_us >= 100000) break;
+        av_usleep(1000);
+    } while (av_gettime_relative() < deadline);
+    if (stats.block_reason != AVCODEC_ASYNC_SETUP || stats.limit_wait_us || stats.setup_wait_us < 100000) {
+        ret = AVERROR_BUG; goto end;
+    }
+    atomic_store(&gate_closed, 0);
+    if ((ret = avcodec_async_flush(owner)) < 0 || (ret = avcodec_async_send_packet(owner, NULL)) < 0) goto end;
+    deadline = av_gettime_relative() + 3000000;
+    do {
+        ret = avcodec_async_receive_frame(owner, frame);
+        if (ret != AVERROR(EAGAIN)) break;
+        av_usleep(1000);
+    } while (av_gettime_relative() < deadline);
+    ret = ret == AVERROR_EOF ? 0 : AVERROR_BUG;
+end:
+    atomic_store(&gate_closed, 0);
+    avcodec_async_free(&owner); avcodec_free_context(&ctx);
+    avcodec_async_budget_free(&budget); av_frame_free(&frame);
+    if (ret >= 0) puts("PASS capacity-one empty-limit/setup classification, size-checked diagnostics, staged-packet flush");
+    return ret;
+}
+
 /* Force an owner to prefetch a packet but fail budget acquisition. Flushing
  * that owner must discard the prefetched packet as well as its public queues. */
 static int flush_budget_waiter(const Input *input)
@@ -117,6 +173,7 @@ int main(int argc, char **argv)
     }
     if (ret < 0) goto end;
     input.parameters = format->streams[stream]->codecpar; input.packet = packet;
+    if ((ret = dispatch_reasons(&input)) < 0) goto end;
     if ((ret = flush_budget_waiter(&input)) < 0) goto end;
     for (; started < 8; started++) {
         ret = pthread_create(&threads[started], NULL, run, &input);

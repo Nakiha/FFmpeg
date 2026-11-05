@@ -762,6 +762,8 @@ int attribute_align_arg avcodec_send_packet(AVCodecContext *avctx, const AVPacke
         ret = av_packet_ref(avci->buffer_pkt, avpkt);
         if (ret < 0)
             return ret;
+        if (avci->async_frame_threading)
+            avci->async_buffer_us = avci->async_submit_us;
     } else
         dc->draining_started = 1;
 

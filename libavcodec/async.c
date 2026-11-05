@@ -5,6 +5,8 @@
 #include <time.h>
 #include "async.h"
 #include "async_budget.h"
+#include "async_control.h"
+#include "codec_internal.h"
 #include "decode.h"
 #include "internal.h"
 #include "thread.h"
@@ -20,6 +22,7 @@ struct AVCodecAsyncContext {
     pthread_mutex_t mutex;
     pthread_cond_t cond;
     AVPacket **input;
+    int64_t *input_us, work_packet_us;
     AVFrame **output;
     AVPacket *work_packet;
     AVFrame *work_frame;
@@ -29,12 +32,11 @@ struct AVCodecAsyncContext {
     uint64_t packets_accepted, frames_received;
     void (*notify)(void *);
     void *opaque;
-    int threads, auto_pending, minimum, maximum, target, step, peak_window;
-    int probe_previous, probe_constrained, probe_continuous, budget_waiting;
+    int threads, auto_pending, minimum, maximum, target, budget_waiting;
     int *leases, lease_count;
-    int64_t next_tick, window_start, idle_since, cooldown, probe_start;
-    uint64_t window_completed, probe_completed, budget_waits;
-    double baseline_rate;
+    uint64_t budget_waits;
+    FFAsyncControl control;
+    AVCodecAsyncControlStats control_stats;
     AVCodecAsyncBudget *budget;
     AVCodecAsyncAutoStats auto_stats;
 };
@@ -58,7 +60,7 @@ static int acquire_budget(void *opaque)
     ticket = ff_async_budget_take(s->budget);
     if (ticket == AVERROR(EAGAIN)) {
         s->budget_waits++;
-        s->budget_waiting = s->probe_constrained = 1;
+        s->budget_waiting = 1;
         return 0;
     }
     if (ticket < 0)
@@ -69,77 +71,62 @@ static int acquire_budget(void *opaque)
     return 1;
 }
 
-static void auto_tick(AVCodecAsyncContext *s, int have_packet)
+static int auto_tick(AVCodecAsyncContext *s, int have_packet)
 {
     FFThreadAsyncStatus status;
-    int pressure, space, changed = 0, old_target;
-    int64_t now = av_gettime_relative();
+    FFAsyncSample sample;
+    FFAsyncControl *c = &s->control;
+    int old_target = s->target, old_direction = c->direction, old_decision = c->decision;
+    int64_t queued = 0;
     ff_thread_async_status(s->decoder, &status);
     reconcile_budget(s, status.busy);
-    s->peak_window = FFMAX(s->peak_window, status.pending);
+    sample = (FFAsyncSample){ .now = av_gettime_relative(), .pending = status.pending,
+        .retired = status.retired, .delay_us = status.delay_us, .completed = status.completed,
+        .waiting_us = status.waiting_us, .oldest_us = status.oldest_us, .block = status.block };
     pthread_mutex_lock(&s->mutex);
-    space = s->output_count < s->capacity;
-    /* A single newly arrived packet is normal paced input, not sustained
-     * saturation. Otherwise every periodic arrival resets the shrink timer. */
-    pressure = space && !s->terminal &&
-               (s->input_count >= 2 ||
-                ((s->input_count || have_packet) && status.pending >= s->target));
-    if (!pressure) s->probe_continuous = 0;
+    if (have_packet && s->work_packet->data) queued = s->work_packet_us;
+    if (s->input_count && s->input[s->input_head]->data &&
+        (!queued || s->input_us[s->input_head] < queued)) queued = s->input_us[s->input_head];
+    if (queued) sample.oldest_us = FFMAX(sample.oldest_us, sample.now - queued);
+    if (s->output_count == s->capacity) sample.block = FF_ASYNC_OUTPUT;
+    if (s->terminal || s->flush_requested) sample.block = FF_ASYNC_DRAIN;
+    ff_async_control_sample(c, sample);
+    s->target = c->target;
     s->auto_stats.inflight = status.pending;
     s->auto_stats.busy = status.busy;
     s->auto_stats.leased = s->lease_count;
     s->auto_stats.completed = status.completed;
     s->auto_stats.budget_waits = s->budget_waits;
-    if (now < s->next_tick) { pthread_mutex_unlock(&s->mutex); return; }
-    old_target = s->target;
-    if (s->probe_start && now - s->probe_start >= 250000) {
-        double rate = (status.completed - s->probe_completed) * 1000000.0 / (now - s->probe_start);
-        if (s->probe_continuous && !s->probe_constrained &&
-            s->baseline_rate > 0 && rate < s->baseline_rate * 1.03) {
-            s->target = s->probe_previous;
-            s->auto_stats.probe_rollbacks++;
-            s->auto_stats.decreases++;
-            s->step = FFMIN(s->maximum, s->step + 2);
-            s->cooldown = now + 600000;
-        } else {
-            s->step = 2;
-            s->cooldown = now + 200000;
-        }
-        s->probe_start = 0;
-    } else if (!s->probe_start && pressure && !s->budget_waiting &&
-               s->peak_window >= s->target && s->target < s->maximum && now >= s->cooldown) {
-        double rate = (status.completed - s->window_completed) * 1000000.0 / (now - s->window_start);
-        if (rate > 0) {
-            s->baseline_rate = rate;
-            s->probe_previous = s->target;
-            s->probe_start = now;
-            s->probe_completed = status.completed;
-            s->probe_continuous = 1;
-            s->probe_constrained = 0;
-            s->target = FFMIN(s->maximum, s->target + s->step);
-            s->auto_stats.increases++;
-        }
+    s->auto_stats.target = c->target;
+    s->auto_stats.peak_target = FFMAX(s->auto_stats.peak_target, c->target);
+    s->auto_stats.increases = c->increases;
+    s->auto_stats.decreases = c->decreases;
+    s->auto_stats.probe_rollbacks = c->rollbacks;
+    s->control_stats.version = AVCODEC_ASYNC_CONTROL_VERSION;
+    s->control_stats.block_reason = sample.block;
+    s->control_stats.probe_direction = c->direction;
+    s->control_stats.limit_wait_us = c->limit_us;
+    s->control_stats.setup_wait_us = c->setup_us;
+    s->control_stats.budget_wait_us = c->budget_us;
+    s->control_stats.output_wait_us = c->output_us;
+    s->control_stats.packet_wait_us = sample.waiting_us;
+    s->control_stats.oldest_task_us = sample.oldest_us;
+    s->control_stats.retired = sample.retired;
+    if (old_target != c->target || old_direction != c->direction || old_decision != c->decision) {
+        FFAsyncWindow *w = &c->decision_window;
+        uint64_t sequence = ++s->control_stats.event_sequence;
+        AVCodecAsyncControlEvent *e = &s->control_stats.events[(sequence - 1) % AVCODEC_ASYNC_CONTROL_HISTORY];
+        *e = (AVCodecAsyncControlEvent){ .sequence = sequence, .monotonic_us = sample.now,
+            .previous = old_target, .target = c->target, .decision = c->decision,
+            .window_us = ff_async_elapsed(w), .limit_wait_us = w->limit_us,
+            .mean_task_us = ff_async_mean_delay(w), .oldest_task_us = w->max_oldest_us,
+            .retired = w->last.retired - w->first.retired };
+        s->control_stats.event_count = FFMIN(sequence, AVCODEC_ASYNC_CONTROL_HISTORY);
     }
-    if (!pressure && space && s->peak_window <= FFMAX(s->minimum, s->target / 2)) {
-        if (!s->idle_since) s->idle_since = now;
-        if (!s->probe_start && s->target > s->minimum && now - s->idle_since >= 1000000) {
-            s->target = FFMAX(s->minimum, s->target - 2);
-            s->auto_stats.decreases++;
-            s->idle_since = now;
-            s->step = 2;
-            s->cooldown = now + 200000;
-        }
-    } else s->idle_since = 0;
-    changed = s->target != old_target;
-    s->auto_stats.target = s->target;
-    s->auto_stats.peak_target = FFMAX(s->auto_stats.peak_target, s->target);
-    s->window_start = now;
-    s->window_completed = status.completed;
-    s->next_tick = now + 100000;
-    s->peak_window = 0;
     pthread_mutex_unlock(&s->mutex);
-    if (changed)
-        ff_thread_async_control(s->decoder, s->target, acquire_budget);
+    if (old_target != c->target)
+        ff_thread_async_control(s->decoder, c->target, acquire_budget);
+    return old_target != c->target;
 }
 
 static void wake_locked(AVCodecAsyncContext *s)
@@ -197,12 +184,9 @@ static void *async_coordinator(void *opaque)
             break;
         }
         if (s->auto_pending) {
-            int64_t now = av_gettime_relative();
             s->auto_pending = 0;
             pthread_mutex_unlock(&s->mutex);
             ff_thread_async_control(s->decoder, s->target, acquire_budget);
-            s->window_start = now;
-            s->next_tick = now + 100000;
             continue;
         }
         if (s->budget) {
@@ -218,6 +202,8 @@ static void *async_coordinator(void *opaque)
             av_frame_unref(frame);
             have_packet = 0;
             avcodec_flush_buffers(s->decoder);
+            ff_async_control_reset(&s->control);
+            s->work_packet_us = 0;
             s->budget_waiting = 0;
             pthread_mutex_lock(&s->mutex);
             clear_queues(s);
@@ -231,6 +217,7 @@ static void *async_coordinator(void *opaque)
         terminal = s->terminal;
         space = s->output_count < s->capacity;
         if (!terminal && !have_packet && s->input_count && space) {
+            s->work_packet_us = s->input_us[s->input_head];
             av_packet_move_ref(packet, s->input[s->input_head]);
             s->input_head = (s->input_head + 1) % s->capacity;
             s->input_count--;
@@ -241,6 +228,7 @@ static void *async_coordinator(void *opaque)
             notify_frontend(s); /* Input capacity became available. */
         if (!terminal && space) {
             if (have_packet) {
+                s->decoder->internal->async_submit_us = s->work_packet_us;
                 ret = avcodec_send_packet(s->decoder, packet->data ? packet : NULL);
                 if (ret == 0) {
                     av_packet_unref(packet);
@@ -266,13 +254,17 @@ static void *async_coordinator(void *opaque)
                 continue;
             }
         }
+        /* Capture an actual dispatch refusal before sleeping; the next wake
+         * closes its interval after revalidating head/setup/output readiness. */
+        if (s->budget && auto_tick(s, have_packet)) progressed = 1;
         if (progressed)
             continue;
         pthread_mutex_lock(&s->mutex);
         /* Progress can arrive while codec calls run outside the queue lock. */
         while (s->generation == observed && !s->stop && !s->flush_requested) {
             if (s->budget && !s->terminal &&
-                (s->budget_waiting || s->target > s->minimum || s->input_count || have_packet)) {
+                (s->budget_waiting || s->target > s->minimum || s->input_count || have_packet ||
+                 s->control.window.last.pending || s->control.direction)) {
                 struct timespec until;
                 int64_t us = av_gettime() + (s->budget_waiting ? 2000 : 50000);
                 until.tv_sec = us / 1000000;
@@ -297,6 +289,7 @@ int avcodec_async_create(AVCodecAsyncContext **out, AVCodecContext **decoder,
         capacity < 1 || capacity > 1024 ||
         !(ctx->active_thread_type & FF_THREAD_FRAME) || ctx->thread_count < 2 ||
         ctx->hw_device_ctx || ctx->hw_frames_ctx || ctx->hwaccel ||
+        ffcodec(ctx->codec)->bsfs ||
         ctx->get_format != avcodec_default_get_format ||
         (strcmp(ctx->codec->name, "h264") && strcmp(ctx->codec->name, "hevc")) ||
         !ff_decode_async_is_fresh(ctx))
@@ -306,15 +299,17 @@ int avcodec_async_create(AVCodecAsyncContext **out, AVCodecContext **decoder,
         return AVERROR(ENOMEM);
     s->capacity = capacity;
     s->threads = ctx->thread_count;
+    s->control_stats.version = AVCODEC_ASYNC_CONTROL_VERSION;
     s->auto_stats.maximum = s->auto_stats.target = s->auto_stats.peak_target = ctx->thread_count;
     s->decoder = ctx;
     s->notify = notify;
     s->opaque = opaque;
     s->input = av_calloc(capacity, sizeof(*s->input));
+    s->input_us = av_calloc(capacity, sizeof(*s->input_us));
     s->output = av_calloc(capacity, sizeof(*s->output));
     s->work_packet = av_packet_alloc();
     s->work_frame = av_frame_alloc();
-    if (!s->input || !s->output || !s->work_packet || !s->work_frame) {
+    if (!s->input || !s->input_us || !s->output || !s->work_packet || !s->work_frame) {
         ret = AVERROR(ENOMEM);
         goto fail_alloc;
     }
@@ -360,6 +355,7 @@ fail_alloc:
             av_frame_free(&s->output[i]);
     }
     av_free(s->input);
+    av_free(s->input_us);
     av_free(s->output);
     av_packet_free(&s->work_packet);
     av_frame_free(&s->work_frame);
@@ -383,6 +379,7 @@ int avcodec_async_send_packet(AVCodecAsyncContext *s, const AVPacket *packet)
         if (packet)
             ret = av_packet_ref(s->input[(s->input_head + s->input_count) % s->capacity], packet);
         if (ret == 0) {
+            s->input_us[(s->input_head + s->input_count) % s->capacity] = packet ? av_gettime_relative() : 0;
             s->input_count++;
             if (!packet)
                 s->input_closed = 1;
@@ -467,7 +464,7 @@ int avcodec_async_enable_auto(AVCodecAsyncContext *s, int minimum, AVCodecAsyncB
         s->maximum = FFMIN(s->threads, ff_async_budget_slots(retained));
         minimum = FFMIN(minimum, s->maximum);
         s->minimum = s->target = minimum;
-        s->step = 2;
+        ff_async_control_init(&s->control, minimum, s->maximum);
         s->auto_pending = 1;
         s->auto_stats = (AVCodecAsyncAutoStats){ .enabled = 1, .minimum = minimum,
             .maximum = s->maximum, .target = minimum, .peak_target = minimum,
@@ -477,6 +474,20 @@ int avcodec_async_enable_auto(AVCodecAsyncContext *s, int minimum, AVCodecAsyncB
     pthread_mutex_unlock(&s->mutex);
     if (ret < 0) { av_free(leases); avcodec_async_budget_free(&retained); }
     return ret;
+}
+
+int avcodec_async_get_control_stats(AVCodecAsyncContext *s,
+                                  AVCodecAsyncControlStats *stats, size_t size)
+{
+    int i;
+    if (!s || !stats || size != sizeof(*stats)) return AVERROR(EINVAL);
+    pthread_mutex_lock(&s->mutex);
+    *stats = s->control_stats;
+    for (i = 0; i < stats->event_count; i++)
+        stats->events[i] = s->control_stats.events[(stats->event_sequence - stats->event_count + i) %
+                                                  AVCODEC_ASYNC_CONTROL_HISTORY];
+    pthread_mutex_unlock(&s->mutex);
+    return 0;
 }
 
 int avcodec_async_get_auto_stats(AVCodecAsyncContext *s, AVCodecAsyncAutoStats *stats)
@@ -514,6 +525,7 @@ void avcodec_async_free(AVCodecAsyncContext **ps)
         av_frame_free(&s->output[i]);
     }
     av_free(s->input);
+    av_free(s->input_us);
     av_free(s->output);
     av_packet_free(&s->work_packet);
     av_frame_free(&s->work_frame);
@@ -542,5 +554,7 @@ void avcodec_async_free(AVCodecAsyncContext **s) {}
 int avcodec_async_enable_auto(AVCodecAsyncContext *s, int minimum, AVCodecAsyncBudget *budget)
 { return AVERROR(ENOSYS); }
 int avcodec_async_get_auto_stats(AVCodecAsyncContext *s, AVCodecAsyncAutoStats *stats)
+{ return AVERROR(ENOSYS); }
+int avcodec_async_get_control_stats(AVCodecAsyncContext *s, AVCodecAsyncControlStats *stats, size_t size)
 { return AVERROR(ENOSYS); }
 #endif

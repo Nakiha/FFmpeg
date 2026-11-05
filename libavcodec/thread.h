@@ -38,6 +38,9 @@ void ff_thread_async_stats(AVCodecContext *avctx, int *inflight, int *active);
 typedef struct FFThreadAsyncStatus {
     int pending, busy;
     uint64_t completed;
+    int block;
+    int64_t waiting_us, oldest_us;
+    uint64_t retired, delay_us;
 } FFThreadAsyncStatus;
 void ff_thread_async_status(AVCodecContext *avctx, FFThreadAsyncStatus *status);
 void ff_thread_async_control(AVCodecContext *avctx, int limit,
