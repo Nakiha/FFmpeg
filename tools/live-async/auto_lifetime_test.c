@@ -18,6 +18,62 @@ static int gated_buffer(AVCodecContext *ctx, AVFrame *frame, int flags)
     return avcodec_default_get_buffer2(ctx, frame, flags);
 }
 
+static int startup_targets(const Input *input)
+{
+    AVCodecAsyncBudget *budget = NULL;
+    AVCodecAsyncContext *owner = NULL;
+    AVCodecContext *ctx = NULL;
+    AVCodecAsyncAutoStats stats;
+    AVFrame *frame = av_frame_alloc();
+    int ret = 0;
+    if (!frame) return AVERROR(ENOMEM);
+    for (int mode = 0; mode < 3; mode++) {
+        if ((ret = avcodec_async_budget_create(&budget, mode == 2 ? 1 : 4, NULL)) < 0) goto end;
+        ctx = avcodec_alloc_context3(input->decoder);
+        if (!ctx) { ret = AVERROR(ENOMEM); goto end; }
+        if ((ret = avcodec_parameters_to_context(ctx, input->parameters)) < 0) goto end;
+        ctx->thread_count = 4; ctx->thread_type = FF_THREAD_FRAME;
+        if ((ret = avcodec_open2(ctx, input->decoder, NULL)) < 0 ||
+            (ret = avcodec_async_create(&owner, &ctx, 1, NULL, NULL)) < 0) goto end;
+        if (avcodec_async_enable_auto_start(owner, 2, -1, budget) != AVERROR(EINVAL) ||
+            avcodec_async_enable_auto_start(owner, 2, 257, budget) != AVERROR(EINVAL)) {
+            ret = AVERROR_BUG; goto end;
+        }
+        ret = mode ? avcodec_async_enable_auto_start(owner, 2, mode == 2 ? 256 : 4, budget) :
+                     avcodec_async_enable_auto(owner, 2, budget);
+        if (ret < 0) goto end;
+        avcodec_async_get_auto_stats(owner, &stats);
+        if (stats.minimum != (mode == 2 ? 1 : 2) || stats.target != (mode == 2 ? 1 : mode ? 4 : 2) ||
+            stats.maximum != (mode == 2 ? 1 : 4) || stats.peak_target != stats.target ||
+            avcodec_async_enable_auto_start(owner, 2, 4, budget) != AVERROR(EINVAL)) {
+            ret = AVERROR_BUG; goto end;
+        }
+        if ((ret = avcodec_async_send_packet(owner, input->packet)) < 0) goto end;
+        int closed = 0, eof = 0, frames = 0;
+        int64_t deadline = av_gettime_relative() + 3000000;
+        while (!eof && av_gettime_relative() < deadline) {
+            if (!closed) {
+                ret = avcodec_async_send_packet(owner, NULL);
+                if (ret >= 0) closed = 1;
+                else if (ret != AVERROR(EAGAIN)) goto end;
+            }
+            ret = avcodec_async_receive_frame(owner, frame);
+            if (ret >= 0) { frames++; av_frame_unref(frame); }
+            else if (ret == AVERROR_EOF) eof = 1;
+            else if (ret != AVERROR(EAGAIN)) goto end;
+            if (!eof) av_usleep(1000);
+        }
+        if (!closed || !eof || frames != 1) { ret = AVERROR_BUG; goto end; }
+        ret = 0;
+        avcodec_async_free(&owner); avcodec_async_budget_free(&budget);
+    }
+end:
+    avcodec_async_free(&owner); avcodec_free_context(&ctx); avcodec_async_budget_free(&budget);
+    av_frame_free(&frame);
+    if (ret >= 0) puts("PASS legacy minimum-as-start, separate startup hint, bounds, retry and budget clamp");
+    return ret;
+}
+
 /* A full limit without another AU is not pressure. With a second AU, a
  * get_buffer2 gate is SETUP pressure, which another slot cannot resolve. */
 static int dispatch_reasons(const Input *input)
@@ -173,6 +229,7 @@ int main(int argc, char **argv)
     }
     if (ret < 0) goto end;
     input.parameters = format->streams[stream]->codecpar; input.packet = packet;
+    if ((ret = startup_targets(&input)) < 0) goto end;
     if ((ret = dispatch_reasons(&input)) < 0) goto end;
     if ((ret = flush_budget_waiter(&input)) < 0) goto end;
     for (; started < 8; started++) {

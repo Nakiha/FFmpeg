@@ -87,6 +87,13 @@ void avcodec_async_budget_free(AVCodecAsyncBudget **budget);
  */
 int avcodec_async_enable_auto(AVCodecAsyncContext *ctx, int minimum,
                               AVCodecAsyncBudget *budget);
+/** Initialization-only variant with a startup hint separate from the hard
+ * minimum. initial_target=0 retains the original minimum-as-start behavior;
+ * 1..256 is clamped to the effective minimum/maximum. No worker is recreated.
+ * Same freshness, single-enable and budget ownership contract as enable_auto. */
+#define AVCODEC_ASYNC_START_VERSION 1
+int avcodec_async_enable_auto_start(AVCodecAsyncContext *ctx, int minimum,
+                                   int initial_target, AVCodecAsyncBudget *budget);
 /** Approximate coordinator snapshots; busy includes setup/reference waits. */
 int avcodec_async_get_auto_stats(AVCodecAsyncContext *ctx, AVCodecAsyncAutoStats *stats);
 

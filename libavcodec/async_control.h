@@ -18,12 +18,12 @@ enum FFAsyncDecision {
 typedef struct FFAsyncSample {
     int64_t now, waiting_us, oldest_us;
     uint64_t retired, delay_us, completed;
-    int pending, block;
+    int pending, busy, block;
 } FFAsyncSample;
 
 typedef struct FFAsyncWindow {
     FFAsyncSample first, last;
-    int64_t limit_us, setup_us, budget_us, output_us;
+    int64_t limit_us, setup_us, budget_us, output_us, busy_us;
     double wait_area;
     int64_t max_wait_us, max_oldest_us;
     unsigned limit_events;
@@ -31,7 +31,7 @@ typedef struct FFAsyncWindow {
 
 typedef struct FFAsyncControl {
     int minimum, maximum, target, previous, direction, initialized;
-    int decision, failed_up, settled;
+    int decision, failed_up, failed_down, settled;
     int64_t stable_since, retry_up, retry_down, probe_since;
     uint64_t settle_retired, increases, decreases, rollbacks;
     uint64_t limit_us, setup_us, budget_us, output_us;
@@ -71,11 +71,12 @@ static inline double ff_async_mean_delay(const FFAsyncWindow *w)
 static inline double ff_async_rate(const FFAsyncWindow *w)
 {
     int64_t elapsed = ff_async_elapsed(w);
-    return elapsed > 0 ? (double)(w->last.completed - w->first.completed) / elapsed : 0;
+    /* Unordered worker completions cannot establish ordered output progress. */
+    return elapsed > 0 ? (double)(w->last.retired - w->first.retired) / elapsed : 0;
 }
 
-/* Queue age is censored until retirement. Include its slope as well as the
- * completed-task mean, so draining an existing debt can still earn a trial. */
+/* Local oldest age helps defer a downshift while debt is increasing. It is
+ * censored and excludes pre-admission waiting, so it cannot validate growth. */
 static inline double ff_async_age_slope(const FFAsyncWindow *w)
 {
     int64_t elapsed = ff_async_elapsed(w);
@@ -93,7 +94,7 @@ static inline void ff_async_control_reset(FFAsyncControl *c)
         c->decision = FF_ASYNC_INTERRUPTED;
     }
     c->direction = c->initialized = c->settled = 0;
-    c->failed_up = 0;
+    c->failed_up = c->failed_down = 0;
     c->stable_since = c->retry_up = c->retry_down = 0;
 }
 
@@ -109,17 +110,21 @@ static inline int ff_async_control_finish(FFAsyncControl *c, FFAsyncSample s, in
         if (direction > 0) {
             c->decision = FF_ASYNC_UNDO_UP;
             if (c->failed_up < 4) c->failed_up++;
-        } else c->decision = FF_ASYNC_UNDO_DOWN;
+        } else {
+            c->decision = FF_ASYNC_UNDO_DOWN;
+            if (c->failed_down < 3) c->failed_down++;
+        }
     } else {
         c->decision = direction > 0 ? FF_ASYNC_KEEP_UP : FF_ASYNC_KEEP_DOWN;
         if (direction > 0) c->failed_up = 0;
+        else c->failed_down = 0;
     }
     if (c->target > old) c->increases++;
     if (c->target < old) c->decreases++;
     c->direction = c->settled = 0;
     c->stable_since = s.now;
     c->retry_up = s.now + (INT64_C(1000000) << c->failed_up);
-    c->retry_down = s.now + INT64_C(3000000);
+    c->retry_down = s.now + (INT64_C(3000000) << c->failed_down);
     ff_async_window_start(&c->window, s);
     return c->target - old;
 }
@@ -137,6 +142,7 @@ static inline int ff_async_control_sample(FFAsyncControl *c, FFAsyncSample s)
     }
     dt = s.now - w->last.now;
     if (dt < 0) { ff_async_control_reset(c); return 0; }
+    w->busy_us += dt * w->last.busy;
     switch (w->last.block) {
     case FF_ASYNC_LIMIT:
         c->limit_us += dt;
@@ -172,6 +178,22 @@ static inline int ff_async_control_sample(FFAsyncControl *c, FFAsyncSample s)
     }
     elapsed = ff_async_elapsed(w);
     count = s.retired - w->first.retired;
+    /* A harmful downshift can build debt outside the decoder owner. After old
+     * work settles, abort sustained new LIMIT waits promptly; keeping a lower
+     * target still needs the full sample/latency comparison below. */
+    if (c->direction < 0 && elapsed >= 200000 && count >= 4) {
+        const FFAsyncWindow *b = &c->baseline;
+        int new_waits = w->limit_us >= elapsed / 3 &&
+            (double)w->limit_us / elapsed > (double)b->limit_us / ff_async_elapsed(b) + 0.15 &&
+            w->max_wait_us > b->max_wait_us + 4000;
+        /* Once both windows are saturated the cap duty cycle cannot rise
+         * further. A falling ordered rate still builds pre-admission debt,
+         * even if the smaller owner's task delay appears unchanged. */
+        int lost_progress = b->limit_us >= ff_async_elapsed(b) / 2 &&
+            w->limit_us >= elapsed / 2 && ff_async_rate(w) < ff_async_rate(b) * 0.90;
+        if (new_waits || lost_progress)
+            return ff_async_control_finish(c, s, 0);
+    }
     if (elapsed < FF_ASYNC_WINDOW_US)
         return 0;
     if (count < FF_ASYNC_MIN_SAMPLES) {
@@ -205,10 +227,9 @@ static inline int ff_async_control_sample(FFAsyncControl *c, FFAsyncSample s)
             int latency_better = after + 500 < before && after < before * 0.97;
             int loaded_gain = old_pressure > 0.5 && pressure > 0.5 &&
                               ff_async_rate(w) > ff_async_rate(b) * 1.05;
-            int debt_better = ff_async_rate(w) > ff_async_rate(b) * 1.05 &&
-                              ff_async_age_slope(w) < ff_async_age_slope(b) - 0.05;
-            keep = valid && ((latency_ok && latency_better && (caught_up || waits_better || loaded_gain)) ||
-                             (debt_better && ff_async_age_slope(b) > 0.05));
+            /* Oldest-age slope is sawtoothed and excludes pre-admission debt.
+             * It must not bypass the actual task-delay gain requirement. */
+            keep = valid && latency_ok && latency_better && (caught_up || waits_better || loaded_gain);
         } else {
             /* Occupancy need not fall below half the target to try less work. */
             keep = valid && latency_ok && pressure <= old_pressure + 0.05 &&
@@ -228,7 +249,13 @@ static inline int ff_async_control_sample(FFAsyncControl *c, FFAsyncSample s)
             direction = 1;
         else if (c->target > c->minimum && s.now >= c->retry_down &&
                  s.now - c->stable_since >= INT64_C(3000000) &&
-                 ff_async_age_slope(w) <= 0.05)
+                 ff_async_age_slope(w) <= 0.05 &&
+                 /* With paced, non-backlogged input, avoid removing a slot
+                  * already occupied almost continuously. Busy includes waits;
+                  * this is an admission hint, not physical CPU utilization.
+                  * Sustained backlog still permits probing a smaller target. */
+                 (w->limit_us >= elapsed / 8 ||
+                  (double)w->busy_us / elapsed < c->target - 1.10))
             direction = -1;
         if (direction) {
             c->baseline = *w;

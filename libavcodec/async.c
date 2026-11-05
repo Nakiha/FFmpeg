@@ -11,6 +11,7 @@
 #include "internal.h"
 #include "thread.h"
 #include "libavutil/avassert.h"
+#include "libavutil/common.h"
 #include "libavutil/mem.h"
 #include "libavutil/thread.h"
 #include "libavutil/time.h"
@@ -81,6 +82,7 @@ static int auto_tick(AVCodecAsyncContext *s, int have_packet)
     ff_thread_async_status(s->decoder, &status);
     reconcile_budget(s, status.busy);
     sample = (FFAsyncSample){ .now = av_gettime_relative(), .pending = status.pending,
+        .busy = status.busy,
         .retired = status.retired, .delay_us = status.delay_us, .completed = status.completed,
         .waiting_us = status.waiting_us, .oldest_us = status.oldest_us, .block = status.block };
     pthread_mutex_lock(&s->mutex);
@@ -443,11 +445,12 @@ int avcodec_async_get_stats(AVCodecAsyncContext *s, AVCodecAsyncStats *stats)
     return 0;
 }
 
-int avcodec_async_enable_auto(AVCodecAsyncContext *s, int minimum, AVCodecAsyncBudget *budget)
+int avcodec_async_enable_auto_start(AVCodecAsyncContext *s, int minimum, int initial,
+                                   AVCodecAsyncBudget *budget)
 {
     AVCodecAsyncBudget *retained = NULL;
     int *leases, ret = 0;
-    if (!s || minimum < 0 || minimum > s->threads)
+    if (!s || minimum < 0 || minimum > s->threads || initial < 0 || initial > 256)
         return AVERROR(EINVAL);
     if (!minimum) minimum = FFMIN(2, s->threads);
     leases = av_malloc_array(s->threads, sizeof(*leases));
@@ -465,15 +468,21 @@ int avcodec_async_enable_auto(AVCodecAsyncContext *s, int minimum, AVCodecAsyncB
         minimum = FFMIN(minimum, s->maximum);
         s->minimum = s->target = minimum;
         ff_async_control_init(&s->control, minimum, s->maximum);
+        if (initial) s->target = s->control.target = av_clip(initial, minimum, s->maximum);
         s->auto_pending = 1;
         s->auto_stats = (AVCodecAsyncAutoStats){ .enabled = 1, .minimum = minimum,
-            .maximum = s->maximum, .target = minimum, .peak_target = minimum,
+            .maximum = s->maximum, .target = s->target, .peak_target = s->target,
             .budget_slots = ff_async_budget_slots(retained) };
         wake_locked(s);
     }
     pthread_mutex_unlock(&s->mutex);
     if (ret < 0) { av_free(leases); avcodec_async_budget_free(&retained); }
     return ret;
+}
+
+int avcodec_async_enable_auto(AVCodecAsyncContext *s, int minimum, AVCodecAsyncBudget *budget)
+{
+    return avcodec_async_enable_auto_start(s, minimum, 0, budget);
 }
 
 int avcodec_async_get_control_stats(AVCodecAsyncContext *s,
@@ -552,6 +561,8 @@ int avcodec_async_get_stats(AVCodecAsyncContext *s, AVCodecAsyncStats *stats)
 { return AVERROR(ENOSYS); }
 void avcodec_async_free(AVCodecAsyncContext **s) {}
 int avcodec_async_enable_auto(AVCodecAsyncContext *s, int minimum, AVCodecAsyncBudget *budget)
+{ return AVERROR(ENOSYS); }
+int avcodec_async_enable_auto_start(AVCodecAsyncContext *s, int minimum, int initial, AVCodecAsyncBudget *budget)
 { return AVERROR(ENOSYS); }
 int avcodec_async_get_auto_stats(AVCodecAsyncContext *s, AVCodecAsyncAutoStats *stats)
 { return AVERROR(ENOSYS); }
