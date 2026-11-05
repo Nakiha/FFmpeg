@@ -37,7 +37,8 @@ enum AVCodecAsyncBlockReason {
 enum AVCodecAsyncControlDecision {
     AVCODEC_ASYNC_HOLD, AVCODEC_ASYNC_TRY_UP, AVCODEC_ASYNC_KEEP_UP,
     AVCODEC_ASYNC_UNDO_UP, AVCODEC_ASYNC_TRY_DOWN, AVCODEC_ASYNC_KEEP_DOWN,
-    AVCODEC_ASYNC_UNDO_DOWN, AVCODEC_ASYNC_INTERRUPTED
+    AVCODEC_ASYNC_UNDO_DOWN, AVCODEC_ASYNC_INTERRUPTED,
+    AVCODEC_ASYNC_VERIFY_UP /**< Temporarily restore baseline for a loaded A/B/A trial. */
 };
 typedef struct AVCodecAsyncControlEvent {
     uint64_t sequence;

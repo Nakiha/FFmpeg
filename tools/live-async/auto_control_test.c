@@ -7,6 +7,7 @@ typedef struct Simulation {
     FFAsyncControl control;
     FFAsyncSample sample;
     unsigned ticks;
+    unsigned credit;
 } Simulation;
 
 static void init(Simulation *s, int target)
@@ -51,6 +52,123 @@ static void start_up(Simulation *s)
     for (int i = 0; i < 200 && !s->control.direction; i++) pressure(s);
     assert(s->control.direction == 1 && s->control.target == 3);
     assert(s->sample.retired >= 16);
+}
+
+/* Exactly paced task retirement; real cap waits recur between dispatches. */
+static void drive(Simulation *s, int reason, unsigned rate, int64_t delay, int64_t oldest)
+{
+    s->sample.now += 10000;
+    s->ticks++;
+    s->credit += rate;
+    while (s->credit >= 100) {
+        s->credit -= 100;
+        s->sample.retired++; s->sample.completed++; s->sample.delay_us += delay;
+    }
+    s->sample.pending = s->sample.busy = s->control.target;
+    s->sample.block = reason == FF_ASYNC_LIMIT && !(s->ticks % 8) ? FF_ASYNC_RUN : reason;
+    s->sample.waiting_us = s->sample.block == FF_ASYNC_LIMIT ? 10000 : 0;
+    s->sample.oldest_us = oldest;
+    ff_async_control_sample(&s->control, s->sample);
+}
+
+static void loaded_up(Simulation *s)
+{
+    init(s, 4);
+    for (int i = 0; i < 1000 && !s->control.direction; i++)
+        drive(s, FF_ASYNC_LIMIT, 20, 200000, 260000);
+    assert(s->control.direction == 1 && s->control.loaded && s->control.target == 5);
+    assert(s->control.baseline.last.retired - s->control.baseline.first.retired >= 32);
+}
+
+static void dual_policy(void)
+{
+    Simulation s;
+    loaded_up(&s);
+    for (int i = 0; i < 1000 && !s.control.verifying && s.control.direction; i++)
+        drive(&s, FF_ASYNC_LIMIT, 22, 210000, 300000);
+    assert(s.control.verifying && s.control.target == 4 && s.control.decision == FF_ASYNC_VERIFY_UP);
+    for (int i = 0; i < 1000 && s.control.direction; i++)
+        drive(&s, FF_ASYNC_LIMIT, 20, 200000, 260000);
+    assert(s.control.target == 5 && s.control.decision == FF_ASYNC_KEEP_UP);
+
+    loaded_up(&s);
+    for (int i = 0; i < 1000 && !s.control.verifying && s.control.direction; i++)
+        drive(&s, FF_ASYNC_LIMIT, 22, 210000, 300000);
+    for (int i = 0; i < 1000 && s.control.direction; i++)
+        drive(&s, FF_ASYNC_LIMIT, 21, 190000, 250000);
+    assert(s.control.target == 4); /* Marginal B gain cannot pay for baseline drift. */
+
+    loaded_up(&s);
+    for (int i = 0; i < 1000 && !s.control.repeated && s.control.direction; i++)
+        drive(&s, FF_ASYNC_LIMIT, 22, 210000, 300000);
+    assert(s.control.repeated && s.control.target == 5);
+    for (int i = 0; i < 1000 && s.control.direction; i++)
+        drive(&s, FF_ASYNC_LIMIT, 20, 210000, 300000);
+    assert(s.control.target == 4 && !s.control.verifying); /* A one-window burst is insufficient. */
+
+    loaded_up(&s);
+    for (int i = 0; i < 1000 && s.control.direction; i++) {
+        s.sample.completed += 2;
+        drive(&s, FF_ASYNC_LIMIT, 20, 210000, 300000);
+    }
+    assert(s.control.target == 4 && !s.control.verifying);
+
+    loaded_up(&s);
+    for (int i = 0; i < 1000 && !s.control.verifying && s.control.direction; i++)
+        drive(&s, s.ticks % 2 ? FF_ASYNC_LIMIT : FF_ASYNC_RUN, 22, 210000, 300000);
+    assert(s.control.verifying); /* Partially relieved pressure is a valid gain too. */
+    for (int i = 0; i < 1000 && s.control.direction; i++)
+        drive(&s, FF_ASYNC_LIMIT, 20, 200000, 260000);
+    assert(s.control.target == 5);
+
+    loaded_up(&s);
+    for (int i = 0; i < 1000 && s.control.direction; i++)
+        drive(&s, FF_ASYNC_LIMIT, 22, 500000, 600000);
+    assert(s.control.target == 4 && s.control.decision == FF_ASYNC_UNDO_UP);
+
+    loaded_up(&s);
+    for (int i = 0; i < 1000 && !s.control.verifying && s.control.direction; i++)
+        drive(&s, FF_ASYNC_LIMIT, 22, 210000, 300000);
+    assert(s.control.verifying);
+    uint64_t increases = s.control.increases;
+    ff_async_control_reset(&s.control);
+    assert(s.control.target == 4 && !s.control.verifying && !s.control.direction);
+    assert(s.control.increases == increases); /* Restoring A again is not an increase. */
+
+    loaded_up(&s);
+    for (int i = 0; i < 1000 && !s.control.verifying && s.control.direction; i++)
+        drive(&s, FF_ASYNC_LIMIT, 22, 210000, 300000);
+    for (int i = 0; i < 1000 && s.control.direction; i++)
+        drive(&s, FF_ASYNC_BUDGET, 20, 200000, 260000);
+    assert(s.control.target == 4 && !s.control.failed_up && !s.control.park_up);
+
+    init(&s, 4);
+    s.control.minimum = 4; /* Isolate the failed growth direction. */
+    for (int i = 0; i < 3000 && !s.control.park_up; i++)
+        drive(&s, FF_ASYNC_LIMIT, 20, 200000, 260000);
+    assert(s.control.park_up && s.control.target == 4 && s.control.failed_up == 2);
+    increases = s.control.increases;
+    for (int i = 0; i < 2000; i++) drive(&s, FF_ASYNC_LIMIT, 20, 200000, 260000);
+    assert(s.control.increases == increases);
+    for (int i = 0; i < 400; i++) drive(&s, FF_ASYNC_BUDGET, 10, 400000, 500000);
+    for (int i = 0; i < 600; i++) drive(&s, FF_ASYNC_LIMIT, 20, 200000, 260000);
+    assert(s.control.park_up && s.control.increases == increases);
+    for (int i = 0; i < 1000 && !s.control.direction; i++)
+        drive(&s, FF_ASYNC_LIMIT, 14, 300000, 380000);
+    assert(s.control.direction == 1 && !s.control.park_up && !s.control.failed_up);
+
+    init(&s, 4);
+    s.control.maximum = 4;
+    for (int i = 0; i < 4000 && !s.control.park_down; i++)
+        drive(&s, FF_ASYNC_LIMIT, s.control.direction ? 12 : 20,
+              s.control.direction ? 360000 : 200000, 400000);
+    assert(s.control.park_down && s.control.target == 4);
+    uint64_t decreases = s.control.decreases;
+    for (int i = 0; i < 2000; i++) drive(&s, FF_ASYNC_LIMIT, 20, 200000, 400000);
+    assert(s.control.decreases == decreases);
+    ff_async_control_reset(&s.control);
+    assert(!s.control.park_up && !s.control.park_down && !s.control.profile_valid);
+    puts("PASS loaded A/B/A throughput, bounded queue tax, drift rejection, parked failures and demand re-learning");
 }
 
 int main(void)
@@ -197,6 +315,7 @@ int main(void)
         ff_async_control_sample(&s.control, s.sample);
     }
     assert(s.control.direction == 1 && s.control.target == 3);
+    dual_policy();
     puts("PASS real pressure, paced catch-up, noisy/contaminated trials, latency guard, downshift, drain/flush and bounds");
     return 0;
 }
