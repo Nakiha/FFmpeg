@@ -33,6 +33,9 @@
 #include "libavutil/avassert.h"
 #include "config.h"
 #include "cabac.h"
+#if ARCH_X86_64
+#define CABAC_NEED_INLINE_C
+#endif
 #include "cabac_functions.h"
 #include "h264dec.h"
 #include "h264data.h"
@@ -1587,6 +1590,41 @@ static av_always_inline int get_cabac_cbf_ctx(H264SliceContext *sl,
     return base_ctx[cat] + ctx;
 }
 
+#if ARCH_X86_64
+/* All bins in this bounded unary suffix share a probability state. Keep
+ * both that state and the arithmetic decoder local until the suffix ends. */
+static av_noinline int decode_coeff_abs_level_unary(CABACContext *c, uint8_t *ctx)
+{
+    CABACContext local = *c;
+    uint8_t state = *ctx;
+    int level = 2;
+
+    while (level < 15 && get_cabac_inline_c(&local, &state))
+        level++;
+
+    c->low        = local.low;
+    c->range      = local.range;
+    c->bytestream = local.bytestream;
+    *ctx          = state;
+    return level;
+}
+#endif
+
+static av_always_inline int decode_coeff_abs_level(CABACContext *c, uint8_t *ctx, int qscale)
+{
+    int level = 2;
+
+#if ARCH_X86_64
+    /* The lowest dequantization scale group often has long level prefixes. */
+    if (qscale < 6)
+        return decode_coeff_abs_level_unary(c, ctx);
+#endif
+
+    while (level < 15 && get_cabac(c, ctx))
+        level++;
+    return level;
+}
+
 static av_always_inline void
 decode_cabac_residual_internal(const H264Context *h, H264SliceContext *sl,
                                int16_t *block,
@@ -1737,10 +1775,7 @@ decode_cabac_residual_internal(const H264Context *h, H264SliceContext *sl,
             ctx = coeff_abs_levelgt1_ctx[is_dc && chroma422][node_ctx] + abs_level_m1_ctx_base; \
             node_ctx = coeff_abs_level_transition[1][node_ctx]; \
 \
-            while( coeff_abs < 15 && get_cabac( CC, ctx ) ) { \
-                coeff_abs++; \
-            } \
-\
+            coeff_abs = decode_coeff_abs_level(CC, ctx, sl->qscale); \
             if( coeff_abs >= 15 ) { \
                 int j = 0; \
                 while (get_cabac_bypass(CC) && j < 16+7) { \

@@ -85,8 +85,8 @@ static inline void renorm_cabac_decoder_once(CABACContext *c){
 }
 #endif
 
-#ifndef get_cabac_inline
-static void refill2(CABACContext *c){
+#if !defined(get_cabac_inline) || defined(CABAC_NEED_INLINE_C)
+static av_always_inline void refill2(CABACContext *c){
     int i;
     unsigned x;
 #if !HAVE_FAST_CLZ
@@ -110,10 +110,8 @@ static void refill2(CABACContext *c){
 #endif
         c->bytestream += CABAC_BITS/8;
 }
-#endif
 
-#ifndef get_cabac_inline
-static av_always_inline int get_cabac_inline(CABACContext *c, uint8_t * const state){
+static av_always_inline int get_cabac_inline_c(CABACContext *c, uint8_t * const state){
     int s = *state;
     int RangeLPS= ff_h264_lps_range[2*(c->range&0xC0) + s];
     int bit, lps_mask;
@@ -135,6 +133,9 @@ static av_always_inline int get_cabac_inline(CABACContext *c, uint8_t * const st
         refill2(c);
     return bit;
 }
+#ifndef get_cabac_inline
+#define get_cabac_inline get_cabac_inline_c
+#endif
 #endif
 
 av_unused av_noinline static int get_cabac_noinline(CABACContext *c, uint8_t * const state){
