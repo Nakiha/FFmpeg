@@ -336,6 +336,15 @@ int ff_hevc_output_frames(HEVCContext *s,
                         mode = AV_EARLY_HEVC_IDR;
                     else if (prefix && !ordinary_due)
                         mode = AV_EARLY_HEVC_PREFIX;
+                    if (s->live_cra_state == HEVC_LIVE_CRA_WAIT_OUTPUT &&
+                        ordinary_due && min_layer == 0 && min_poc == s->live_cra_poc &&
+                        (f->flags & AV_FRAME_FLAG_KEY) &&
+                        !(frame->flags & (HEVC_FRAME_FLAG_CORRUPT | HEVC_FRAME_FLAG_UNAVAILABLE)))
+                        s->live_cra_state = HEVC_LIVE_CRA_SELECTED;
+                    /* Also track ordinary outputs following the CRA in this
+                     * batch. Prefix extension resumes on the next picture. */
+                    if (s->live_cra_state == HEVC_LIVE_CRA_SELECTED)
+                        s->live_last_output_poc = min_poc;
                     if (s->live_defer_output)
                         s->live_pending_modes[mode]++;
                     else

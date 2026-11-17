@@ -3,8 +3,11 @@ HEVC 连续 POC 前缀提前选择（显式开启）
 
 live_poc_early_output=1 默认关闭，服务对原生软件 HEVC 显式开启。
 仅从带有效 PTS 的单层、非 field_seq、默认 skip_frame 的 IDR_N_LP/POC0
-建立新前缀，水位初始为 -1。其他 IRAP、SPS 新序列、不满足条件或 POC
-回退都会关闭前缀扩展，直到下一次符合条件的 IDR_N_LP。
+建立新前缀，水位初始为 -1。连续序列中遇到带输出的 CRA 时暂停前缀，等待原 DPB
+规则选择该 CRA，并记下同一批次最后选出的 POC；从下一张符合条件的画面起
+可继续扩展。CRA 与前导 RASL 仍按原规则交付。从 CRA 中途接入、SPS 新序列、
+丢弃先前画面、其他 IRAP、不满足条件或 POC 回退时，需重新从 IDR_N_LP 建立
+前缀。
 
 原 DPB 最小 POC 选择仍保留。在已选中水位之后，min_poc == watermark+1
 表示没有未见的整数 POC 可以插入两者之间，因而可选中该连续前缀。遇到

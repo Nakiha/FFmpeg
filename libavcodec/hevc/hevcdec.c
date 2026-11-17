@@ -3312,6 +3312,7 @@ static int hevc_frame_start(HEVCContext *s, HEVCLayerContext *l,
 
     if (new_sequence) {
         s->live_poc_active = 0;
+        s->live_cra_state = HEVC_LIVE_CRA_NONE;
         ret = ff_hevc_output_frames(s, prev_layers_active_decode, prev_layers_active_output,
                                     0, 0, s->sh.no_output_of_prior_pics_flag);
         if (ret < 0)
@@ -3399,8 +3400,23 @@ static int hevc_frame_start(HEVCContext *s, HEVCLayerContext *l,
                        !sps->vui.field_seq_flag &&
                        s->avctx->skip_frame == AVDISCARD_DEFAULT &&
                        s->cur_frame->f->pts != AV_NOPTS_VALUE;
-        if (IS_IRAP(s) || !eligible || s->poc <= s->live_last_output_poc)
+        if (s->live_cra_state == HEVC_LIVE_CRA_SELECTED) {
+            s->live_poc_active = 1;
+            s->live_cra_state = HEVC_LIVE_CRA_NONE;
+        }
+        if (!eligible || IS_IRAP(s) || s->poc <= s->live_last_output_poc) {
+            /* Leading pictures can follow a CRA in decoding order. Suspend
+             * the prefix until ordinary DPB bumping selects this same CRA. */
+            s->live_cra_state = HEVC_LIVE_CRA_NONE;
+            if (eligible && s->live_poc_active && !new_sequence &&
+                s->nal_unit_type == HEVC_NAL_CRA_NUT && !s->no_rasl_output_flag &&
+                !s->sh.no_output_of_prior_pics_flag && s->sh.pic_output_flag &&
+                s->poc > s->live_last_output_poc) {
+                s->live_cra_state = HEVC_LIVE_CRA_WAIT_OUTPUT;
+                s->live_cra_poc = s->poc;
+            }
             s->live_poc_active = 0;
+        }
         if (eligible && s->nal_unit_type == HEVC_NAL_IDR_N_LP && s->poc == 0) {
             s->live_last_output_poc = -1;
             s->live_poc_active = 1;
@@ -4119,6 +4135,8 @@ static int hevc_update_thread_context(AVCodecContext *dst,
     int ret;
     s->live_poc_active = s0->live_poc_active;
     s->live_last_output_poc = s0->live_last_output_poc;
+    s->live_cra_state = s0->live_cra_state;
+    s->live_cra_poc   = s0->live_cra_poc;
 
     for (int layer = 0; layer < FF_ARRAY_ELEMS(s->layers); layer++) {
         HEVCLayerContext        *l = &s->layers[layer];
@@ -4299,6 +4317,7 @@ static av_cold void hevc_decode_flush(AVCodecContext *avctx)
     av_container_fifo_drain(s->live_output_pending,
                             av_container_fifo_can_read(s->live_output_pending));
     s->live_poc_active = s->live_defer_output = 0;
+    s->live_cra_state = HEVC_LIVE_CRA_NONE;
     s->live_idr_eligible = 0;
     ff_hevc_flush_dpb(s);
     ff_hevc_reset_sei(&s->sei);
