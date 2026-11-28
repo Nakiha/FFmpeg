@@ -67,6 +67,7 @@ typedef struct VVenCContext {
     int   live_qp_feedback;
     int   live_frame_trace;
     int   r28_tier, r28_pictures, r28_burst;
+    int   live_fast_core;
     int   forced_idr;
     AVVvencOpenStats open_stats;
 #ifdef VVENC_LIVE_RATE_VERSION
@@ -413,6 +414,10 @@ static av_cold int vvenc_init(AVCodecContext *avctx)
         if (s->live_frame_intra)
             return AVERROR(ENOSYS);
 #endif
+#ifdef VVENC_LIVE_FAST_CORE_VERSION
+        if (s->live_fast_core >= 0)
+            params.m_liveFastCore = s->live_fast_core;
+#endif
         s->live_rate = vvenc_live_rate_create(&params,s->qp,avctx->rc_max_rate,s->r28_burst);
         if (!s->live_rate) return AVERROR(EINVAL);
 #else
@@ -420,6 +425,11 @@ static av_cold int vvenc_init(AVCodecContext *avctx)
 #endif
     } else if (s->live_max_future > 4) {
         return AVERROR(EINVAL);
+    } else {
+#ifdef VVENC_LIVE_FAST_CORE_VERSION
+        if (s->live_fast_core >= 0)
+            return AVERROR(EINVAL);
+#endif
     }
     if (s->live_max_future && (!s->live_pts_gop || avctx->bit_rate ||
         params.m_LookAhead > 0 || (params.m_maxParallelFrames && !s->r28_tier) || params.m_vvencMCTF.MCTFFutureReference))
@@ -773,6 +783,9 @@ static const AVOption options[] = {
     { "live-r28-tier", "closed-loop GOP4 (1 Live, 2 Quality); caller reports coded and written packets", OFFSET(r28_tier), AV_OPT_TYPE_INT, {.i64=0}, 0, 2, VE },
     { "live-r28-pictures", "parallel pictures for closed-loop GOP4", OFFSET(r28_pictures), AV_OPT_TYPE_INT, {.i64=4}, 4, 8, VE },
     { "live-r28-burst-ms", "short-term rate tolerance in milliseconds", OFFSET(r28_burst), AV_OPT_TYPE_INT, {.i64=300}, 0, 1000, VE },
+#ifdef VVENC_LIVE_FAST_CORE_VERSION
+    { "live-fast-core", "Live/Quality: Tencent-subset fast core (-1 profile default, 0 legacy, 1 fast core)", OFFSET(live_fast_core), AV_OPT_TYPE_INT, {.i64=-1}, -1, 1, VE },
+#endif
 #ifdef VVENC_LIVE_FORCE_IDR_VERSION
     { "forced-idr", "Live/Quality: encode a requested I picture as a closed IDR", OFFSET(forced_idr), AV_OPT_TYPE_BOOL, {.i64=1}, 0, 1, VE },
 #endif
