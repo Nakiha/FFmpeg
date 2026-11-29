@@ -28,6 +28,7 @@
 #endif
 #include "vvenc_live.h"
 #include "libavutil/time.h"
+#include <math.h>
 
 #include "libavutil/avstring.h"
 #include "libavutil/avutil.h"
@@ -67,6 +68,8 @@ typedef struct VVenCContext {
     int   live_qp_feedback;
     int   live_frame_trace;
     int   live_tier, live_pictures, live_burst;
+    double live_crf;
+    int   live_burst_history, live_burst_floor, live_anchor_margin, live_reserve_groups;
     int   live_fast_core;
     int   forced_idr;
     AVVvencOpenStats open_stats;
@@ -418,12 +421,30 @@ static av_cold int vvenc_init(AVCodecContext *avctx)
         if (s->live_fast_core >= 0)
             params.m_liveFastCore = s->live_fast_core;
 #endif
-        s->live_rate = vvenc_live_rate_create(&params,s->qp,avctx->rc_max_rate,s->live_burst);
+        double crf = s->live_crf >= 0.0 ? s->live_crf : (double)s->qp;
+        if (!isfinite(crf) || crf < 0.0 || crf > 63.0)
+            return AVERROR(EINVAL);
+#ifdef VVENC_LIVE_RATE_PARAMS_VERSION
+        vvencLiveRateParams rp;
+        vvenc_live_rate_params_default(&rp);
+        rp.burstMs = s->live_burst;
+        rp.burstHistoryMs = s->live_burst_history;
+        rp.burstFloorPct = s->live_burst_floor;
+        rp.anchorMarginPct = s->live_anchor_margin;
+        rp.reserveGroups = s->live_reserve_groups;
+        s->live_rate = vvenc_live_rate_create_params(&params, crf, avctx->rc_max_rate, &rp);
+#else
+        if (s->live_burst_history || s->live_burst_floor != 45 ||
+            s->live_anchor_margin || s->live_reserve_groups)
+            return AVERROR(ENOSYS);
+        s->live_rate = vvenc_live_rate_create(&params, crf, avctx->rc_max_rate, s->live_burst);
+#endif
         if (!s->live_rate) return AVERROR(EINVAL);
 #else
         return AVERROR(ENOSYS);
 #endif
-    } else if (s->live_max_future > 4) {
+    } else if (s->live_max_future > 4 || s->live_crf >= 0.0 || s->live_burst_history ||
+               s->live_burst_floor != 45 || s->live_anchor_margin || s->live_reserve_groups) {
         return AVERROR(EINVAL);
     } else {
 #ifdef VVENC_LIVE_FAST_CORE_VERSION
@@ -782,7 +803,12 @@ static const AVOption options[] = {
     { "live-max-future", "fork: fail if CQF AU release has more than N submitted future pictures (0 disables)", OFFSET(live_max_future), AV_OPT_TYPE_INT, {.i64 = 0}, 0, 10, VE },
     { "live-tier", "closed-loop GOP4 (1 Live, 2 Quality); caller reports coded and written packets", OFFSET(live_tier), AV_OPT_TYPE_INT, {.i64=0}, 0, 2, VE },
     { "live-pictures", "parallel pictures for closed-loop GOP4", OFFSET(live_pictures), AV_OPT_TYPE_INT, {.i64=4}, 4, 8, VE },
+    { "live-crf", "Live/Quality: fractional CRF quality anchor (<0 uses qp)", OFFSET(live_crf), AV_OPT_TYPE_DOUBLE, {.dbl=-1.0}, -1.0, 63.0, VE },
     { "live-burst-ms", "short-term rate tolerance in milliseconds", OFFSET(live_burst), AV_OPT_TYPE_INT, {.i64=300}, 0, 1000, VE },
+    { "live-burst-history-ms", "Live/Quality: recent underspend compensation window in milliseconds", OFFSET(live_burst_history), AV_OPT_TYPE_INT, {.i64=0}, 0, 5000, VE },
+    { "live-burst-floor-pct", "Live/Quality: minimum target scaling percent under burst debt", OFFSET(live_burst_floor), AV_OPT_TYPE_INT, {.i64=45}, 20, 100, VE },
+    { "live-anchor-margin-pct", "Live/Quality: distressed reference anchor rescue margin in percent of 5s cap", OFFSET(live_anchor_margin), AV_OPT_TYPE_INT, {.i64=0}, 0, 3, VE },
+    { "live-reserve-groups", "Live/Quality: spread scarce post-burst room across N GPB4 groups", OFFSET(live_reserve_groups), AV_OPT_TYPE_INT, {.i64=0}, 0, 6, VE },
 #ifdef VVENC_LIVE_FAST_CORE_VERSION
     { "live-fast-core", "Live/Quality: Tencent-subset fast core (-1 profile default, 0 legacy, 1 fast core)", OFFSET(live_fast_core), AV_OPT_TYPE_INT, {.i64=-1}, -1, 1, VE },
 #endif
