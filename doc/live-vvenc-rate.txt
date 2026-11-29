@@ -1,0 +1,54 @@
+Fork-only libvvenc live-tier and closed-loop rate-control options
+================================================================
+
+libavcodec (`libvvenc.c`) exposes fork-only AVOptions binding FFmpeg's live
+transcode wrapper to `libvvenc_naki` (`VVENC_LIVE_RATE_VERSION`,
+`VVENC_LIVE_FAST_CORE_VERSION`, `VVENC_LIVE_RATE_PARAMS_VERSION`,
+`VVENC_LIVE_FORCE_IDR_VERSION`). Unsupported library headers fail explicitly
+with `ENOSYS` or `EINVAL`.
+
+Summary of Live Tier & Rate Options
+-----------------------------------
+- `live-tier` (int `0..2`, default `0`): Selects parallel closed-loop GOP4
+  profiles via `vvenc_live_rate_profile`: `0` off (legacy), `1` `live`,
+  `2` `quality`. Requires `live-pts-gop=1`, `live-max-future=10`,
+  `live-qp-feedback=0`, `bit_rate=0`, `rc_max_rate` in `10000..100000000`,
+  `pix_fmt=yuv420p`, `time_base=1/90000`, `color_*` either unspecified or BT.709,
+  no two-pass flags, and empty `vvenc-params`.
+- `live-pictures` (int `4..8`, default `4`): Parallel picture count (`4` or `8`).
+- `live-fast-core` (int `-1..1`, default `-1`): `-1` uses the profile default
+  (`LiveFastCore=1`), `0` forces the legacy `EncCu` path, `1` forces FastCore.
+  Must remain `-1` when `live-tier=0`.
+- `live-crf` (double `-1.0..63.0`, default `-1.0`): Fractional CRF quality
+  anchor for `live-tier > 0`; `<0` falls back to integer `qp`.
+- `live-burst-ms` (int `0..1000`, default `300`): Short-term leaky-bucket
+  tolerance in milliseconds of `rc_max_rate`.
+- `live-burst-history-ms` (int `0..5000`, default `0`): Recent underspend
+  compensation lookback window added once both coded and written clocks reach
+  the requested span.
+- `live-burst-floor-pct` (int `20..100`, default `45`): Minimum target bit
+  scaling percent applied when leaky-bucket debt exceeds tolerance.
+- `live-anchor-margin-pct` (int `0..3`, default `0`): Percentage points of the
+  5 s `rc_max_rate` budget available to rescue distressed GPB4 reference anchors
+  (`role == 1`).
+- `live-reserve-groups` (int `0..6`, default `0`): Spreads scarce 5 s window
+  room evenly across `N` future GPB4 groups (`0` disables explicit splitting).
+- `live-frame-intra` (bool, default `0`) and `forced-idr` (bool, default `1`):
+  Enables caller-driven IDR scheduling (`AV_PICTURE_TYPE_I` emits closed IDR in
+  `live-tier > 0` when `forced-idr=1`).
+- `live-max-future` (int `0..10`, default `0`): Reorder drain/poll guard (`<=4`
+  when `live-tier=0`, must be `10` when `live-tier > 0`).
+
+Negative Validation Contract
+----------------------------
+When `live-tier == 0`, passing any of `live-max-future > 4`, `live-crf >= 0.0`,
+non-default `live-burst-history-ms != 0`, `live-burst-floor-pct != 45`,
+`live-anchor-margin-pct != 0`, `live-reserve-groups != 0`, or
+`live-fast-core >= 0` is rejected at `vvenc_init` with `AVERROR(EINVAL)`.
+
+Additional Architecture Notes
+-----------------------------
+- See `doc/live-vvenc-pts.txt` for the bounded 256-entry DTS FIFO and PTS grid.
+- See `third_party/vvenc/doc/live-fastcore.md` and `docs/vvenc-rate-control.md`
+  in the parent repository for `vvencLiveRate` 3-ledger accounting and the
+  spatial `crf_complexity` curve.
