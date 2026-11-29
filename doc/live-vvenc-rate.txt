@@ -9,9 +9,9 @@ with `ENOSYS` or `EINVAL`.
 
 Summary of Live Tier & Rate Options
 -----------------------------------
-- `live-tier` (int `0..2`, default `0`): Selects parallel closed-loop GOP4
+- `live-tier` (int `0..3`, default `0`): Selects parallel closed-loop GOP4
   profiles via `vvenc_live_rate_profile`: `0` off (legacy), `1` `live`,
-  `2` `quality`. Requires `live-pts-gop=1`, `live-max-future=10`,
+  `2` `quality`, `3` `potato`. Requires `live-pts-gop=1`, `live-max-future=10`,
   `live-qp-feedback=0`, `bit_rate=0`, `rc_max_rate` in `10000..100000000`,
   `pix_fmt=yuv420p`, `time_base=1/90000`, `color_*` either unspecified or BT.709,
   no two-pass flags, and empty `vvenc-params`.
