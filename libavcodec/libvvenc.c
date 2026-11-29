@@ -66,7 +66,7 @@ typedef struct VVenCContext {
     int   live_max_future;
     int   live_qp_feedback;
     int   live_frame_trace;
-    int   r28_tier, r28_pictures, r28_burst;
+    int   live_tier, live_pictures, live_burst;
     int   live_fast_core;
     int   forced_idr;
     AVVvencOpenStats open_stats;
@@ -394,7 +394,7 @@ static av_cold int vvenc_init(AVCodecContext *avctx)
     ret = vvenc_set_rc_mode(avctx, &params);
     if (ret != 0)
         return ret;
-    if (s->r28_tier) {
+    if (s->live_tier) {
 #ifdef VVENC_LIVE_RATE_VERSION
         if (!s->live_pts_gop || s->live_max_future != 10 || s->live_qp_feedback ||
             avctx->bit_rate || avctx->rc_max_rate < 10000 ||
@@ -404,7 +404,7 @@ static av_cold int vvenc_init(AVCodecContext *avctx)
             (avctx->color_primaries != AVCOL_PRI_UNSPECIFIED && avctx->color_primaries != AVCOL_PRI_BT709) ||
             (avctx->color_trc != AVCOL_TRC_UNSPECIFIED && avctx->color_trc != AVCOL_TRC_BT709) ||
             (avctx->colorspace != AVCOL_SPC_UNSPECIFIED && avctx->colorspace != AVCOL_SPC_BT709) ||
-            vvenc_live_rate_profile(&params,s->r28_tier,avctx->thread_count,s->r28_pictures))
+            vvenc_live_rate_profile(&params,s->live_tier,avctx->thread_count,s->live_pictures))
             return AVERROR(EINVAL);
 #ifdef VVENC_LIVE_FORCE_IDR_VERSION
         params.m_liveFrameIntra = s->live_frame_intra;
@@ -418,7 +418,7 @@ static av_cold int vvenc_init(AVCodecContext *avctx)
         if (s->live_fast_core >= 0)
             params.m_liveFastCore = s->live_fast_core;
 #endif
-        s->live_rate = vvenc_live_rate_create(&params,s->qp,avctx->rc_max_rate,s->r28_burst);
+        s->live_rate = vvenc_live_rate_create(&params,s->qp,avctx->rc_max_rate,s->live_burst);
         if (!s->live_rate) return AVERROR(EINVAL);
 #else
         return AVERROR(ENOSYS);
@@ -432,7 +432,7 @@ static av_cold int vvenc_init(AVCodecContext *avctx)
 #endif
     }
     if (s->live_max_future && (!s->live_pts_gop || avctx->bit_rate ||
-        params.m_LookAhead > 0 || (params.m_maxParallelFrames && !s->r28_tier) || params.m_vvencMCTF.MCTFFutureReference))
+        params.m_LookAhead > 0 || (params.m_maxParallelFrames && !s->live_tier) || params.m_vvencMCTF.MCTFFutureReference))
         return AVERROR(EINVAL);
     if (s->live_frame_trace && !s->live_max_future) return AVERROR(EINVAL);
     if (s->live_qp_feedback && !s->live_max_future) return AVERROR(EINVAL);
@@ -617,7 +617,7 @@ static av_cold int vvenc_frame(AVCodecContext *avctx, AVPacket *pkt, const AVFra
 #ifdef VVENC_LIVE_FRAME_INTRA_VERSION
         yuvbuf.forceIntra = s->live_frame_intra && frame->pict_type == AV_PICTURE_TYPE_I;
 #ifdef VVENC_LIVE_FORCE_IDR_VERSION
-        if (s->r28_tier)
+        if (s->live_tier)
             yuvbuf.forceIntra = s->forced_idr && frame->pict_type == AV_PICTURE_TYPE_I;
 #endif
 #endif
@@ -679,7 +679,7 @@ static av_cold int vvenc_frame(AVCodecContext *avctx, AVPacket *pkt, const AVFra
             uint8_t *data;
             av_dict_set_int(&info, "live_future_frames", future, 0);
 #ifdef VVENC_LIVE_QP_OFFSET_VERSION
-            if (s->live_qp_feedback || s->r28_tier) av_dict_set_int(&info, "live_slice_qp", s->au->liveSliceQp, 0);
+            if (s->live_qp_feedback || s->live_tier) av_dict_set_int(&info, "live_slice_qp", s->au->liveSliceQp, 0);
 #endif
             if(s->live_frame_trace) {
                 av_dict_set_int(&info,"vvenc_trace_version",VVENC_LIVE_FRAME_TRACE_VERSION,0);
@@ -780,9 +780,9 @@ static const AVOption options[] = {
     { "live-frame-trace", "fork: opt-in per-picture internal telemetry", OFFSET(live_frame_trace), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, VE },
     { "live-qp-feedback", "fork: require per-picture naki_qp_offset metadata in live CQF", OFFSET(live_qp_feedback), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, VE },
     { "live-max-future", "fork: fail if CQF AU release has more than N submitted future pictures (0 disables)", OFFSET(live_max_future), AV_OPT_TYPE_INT, {.i64 = 0}, 0, 10, VE },
-    { "live-r28-tier", "closed-loop GOP4 (1 Live, 2 Quality); caller reports coded and written packets", OFFSET(r28_tier), AV_OPT_TYPE_INT, {.i64=0}, 0, 2, VE },
-    { "live-r28-pictures", "parallel pictures for closed-loop GOP4", OFFSET(r28_pictures), AV_OPT_TYPE_INT, {.i64=4}, 4, 8, VE },
-    { "live-r28-burst-ms", "short-term rate tolerance in milliseconds", OFFSET(r28_burst), AV_OPT_TYPE_INT, {.i64=300}, 0, 1000, VE },
+    { "live-tier", "closed-loop GOP4 (1 Live, 2 Quality); caller reports coded and written packets", OFFSET(live_tier), AV_OPT_TYPE_INT, {.i64=0}, 0, 2, VE },
+    { "live-pictures", "parallel pictures for closed-loop GOP4", OFFSET(live_pictures), AV_OPT_TYPE_INT, {.i64=4}, 4, 8, VE },
+    { "live-burst-ms", "short-term rate tolerance in milliseconds", OFFSET(live_burst), AV_OPT_TYPE_INT, {.i64=300}, 0, 1000, VE },
 #ifdef VVENC_LIVE_FAST_CORE_VERSION
     { "live-fast-core", "Live/Quality: Tencent-subset fast core (-1 profile default, 0 legacy, 1 fast core)", OFFSET(live_fast_core), AV_OPT_TYPE_INT, {.i64=-1}, -1, 1, VE },
 #endif
