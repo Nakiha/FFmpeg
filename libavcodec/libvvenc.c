@@ -214,8 +214,16 @@ static void vvenc_set_color_format(AVCodecContext *avctx, vvenc_config *params)
                                 VVENC_HDR_HLG_BT2020 : VVENC_HDR_HLG;
     }
 
+    if (avctx->color_range == AVCOL_RANGE_JPEG)
+        params->m_videoFullRangeFlag = true;
+    else if (avctx->color_range == AVCOL_RANGE_MPEG)
+        params->m_videoFullRangeFlag = false;
+
     if (params->m_HdrMode == VVENC_HDR_OFF &&
-        (avctx->color_primaries != AVCOL_PRI_UNSPECIFIED || avctx->colorspace != AVCOL_SPC_UNSPECIFIED)) {
+        (avctx->color_primaries != AVCOL_PRI_UNSPECIFIED ||
+         avctx->colorspace != AVCOL_SPC_UNSPECIFIED ||
+         avctx->color_trc != AVCOL_TRC_UNSPECIFIED ||
+         avctx->color_range == AVCOL_RANGE_JPEG)) {
         params->m_vuiParametersPresent = 1;
         params->m_colourDescriptionPresent = true;
     }
@@ -409,6 +417,10 @@ static av_cold int vvenc_init(AVCodecContext *avctx)
             (avctx->colorspace != AVCOL_SPC_UNSPECIFIED && avctx->colorspace != AVCOL_SPC_BT709) ||
             vvenc_live_rate_profile(&params,s->live_tier,avctx->thread_count,s->live_pictures))
             return AVERROR(EINVAL);
+        if (avctx->color_range == AVCOL_RANGE_JPEG)
+            params.m_videoFullRangeFlag = true;
+        else if (avctx->color_range == AVCOL_RANGE_MPEG)
+            params.m_videoFullRangeFlag = false;
 #ifdef VVENC_LIVE_FORCE_IDR_VERSION
         params.m_liveFrameIntra = s->live_frame_intra;
         if (s->live_frame_intra && !s->forced_idr)
@@ -849,6 +861,7 @@ const FFCodec ff_libvvenc_encoder = {
     .p.wrapper_name = "libvvenc",
     .priv_data_size = sizeof(VVenCContext),
     CODEC_PIXFMTS_ARRAY(pix_fmts_vvenc),
+    .color_ranges   = AVCOL_RANGE_MPEG | AVCOL_RANGE_JPEG,
     .init           = vvenc_init,
     FF_CODEC_RECEIVE_PACKET_CB(vvenc_receive_packet),
     .close          = vvenc_close,
