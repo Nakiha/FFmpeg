@@ -71,6 +71,7 @@ typedef struct VVenCContext {
     double live_crf;
     int   live_burst_history, live_burst_floor, live_anchor_margin, live_reserve_groups;
     int   live_fast_core;
+    int   live_fast_start;
     int   forced_idr;
     AVVvencOpenStats open_stats;
 #ifdef VVENC_LIVE_RATE_VERSION
@@ -433,6 +434,12 @@ static av_cold int vvenc_init(AVCodecContext *avctx)
         if (s->live_fast_core >= 0)
             params.m_liveFastCore = s->live_fast_core;
 #endif
+#ifdef VVENC_LIVE_FAST_FIRST_FRAME_VERSION
+        params.m_liveFastFirstFrame = s->live_fast_start != 0;
+#else
+        if (s->live_fast_start)
+            return AVERROR(ENOSYS);
+#endif
         double crf = s->live_crf >= 0.0 ? s->live_crf : (double)s->qp;
         if (!isfinite(crf) || crf < 0.0 || crf > 63.0)
             return AVERROR(EINVAL);
@@ -463,6 +470,8 @@ static av_cold int vvenc_init(AVCodecContext *avctx)
         if (s->live_fast_core >= 0)
             return AVERROR(EINVAL);
 #endif
+        if (s->live_fast_start)
+            return AVERROR(EINVAL);
     }
     if (s->live_max_future && (!s->live_pts_gop || avctx->bit_rate ||
         params.m_LookAhead > 0 || (params.m_maxParallelFrames && !s->live_tier) || params.m_vvencMCTF.MCTFFutureReference))
@@ -824,6 +833,7 @@ static const AVOption options[] = {
 #ifdef VVENC_LIVE_FAST_CORE_VERSION
     { "live-fast-core", "Live/Quality: Tencent-subset fast core (-1 profile default, 0 legacy, 1 fast core)", OFFSET(live_fast_core), AV_OPT_TYPE_INT, {.i64=-1}, -1, 1, VE },
 #endif
+    { "live-fast-start", "Live/Quality/Potato: fast first-frame (poc=0) IDR startup mode", OFFSET(live_fast_start), AV_OPT_TYPE_BOOL, {.i64=0}, 0, 1, VE },
 #ifdef VVENC_LIVE_FORCE_IDR_VERSION
     { "forced-idr", "Live/Quality: encode a requested I picture as a closed IDR", OFFSET(forced_idr), AV_OPT_TYPE_BOOL, {.i64=1}, 0, 1, VE },
 #endif
