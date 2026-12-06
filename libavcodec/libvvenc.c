@@ -68,6 +68,7 @@ typedef struct VVenCContext {
     int   live_qp_feedback;
     int   live_frame_trace;
     int   live_tier, live_pictures;
+    char *live_profile;
     double live_crf;
     int   live_fast_core;
     int   live_fast_start;
@@ -406,6 +407,16 @@ static av_cold int vvenc_init(AVCodecContext *avctx)
     ret = vvenc_set_rc_mode(avctx, &params);
     if (ret != 0)
         return ret;
+    if (s->live_profile && *s->live_profile) {
+#ifdef VVENC_LIVE_RATE_PROFILE_NAME_VERSION
+        int resolved_tier = vvenc_live_rate_tier_from_name(s->live_profile);
+        if (resolved_tier <= 0 || (s->live_tier && s->live_tier != resolved_tier))
+            return AVERROR(EINVAL);
+        s->live_tier = resolved_tier;
+#else
+        return AVERROR(ENOSYS);
+#endif
+    }
     if (s->live_tier) {
 #ifdef VVENC_LIVE_RATE_VERSION
         if (!s->live_pts_gop || s->live_max_future != 10 || s->live_qp_feedback ||
@@ -814,7 +825,10 @@ static const AVOption options[] = {
     { "live-frame-trace", "fork: opt-in per-picture internal telemetry", OFFSET(live_frame_trace), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, VE },
     { "live-qp-feedback", "fork: require per-picture naki_qp_offset metadata in live CQF", OFFSET(live_qp_feedback), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, VE },
     { "live-max-future", "fork: fail if CQF AU release has more than N submitted future pictures (0 disables)", OFFSET(live_max_future), AV_OPT_TYPE_INT, {.i64 = 0}, 0, 10, VE },
-#ifdef VVENC_LIVE_RATE_FAST_VARIANTS_VERSION
+#ifdef VVENC_LIVE_RATE_PROFILE_NAME_VERSION
+    { "live-tier", "closed-loop GOP4 (1 Live, 2 Quality, 3 Potato, 4 CompatFast/Fast, 5 Bvc2Fast/FastLite, 6 Bvc2Balanced/FastSub35, 7 Bvc2Quality/FastBeat, 8 Bvc2Turbo/FastTurbo); caller reports coded and written packets", OFFSET(live_tier), AV_OPT_TYPE_INT, {.i64=0}, 0, 8, VE },
+    { "live-profile", "closed-loop GOP4 canonical profile or legacy alias name (compat_fast, bvc2_turbo, bvc2_fast, bvc2_balanced, bvc2_quality, fast, fast_lite, fast_sub35, fast_beat, live, quality, potato)", OFFSET(live_profile), AV_OPT_TYPE_STRING, {.str = NULL}, 0, 0, VE },
+#elif defined(VVENC_LIVE_RATE_FAST_VARIANTS_VERSION)
     { "live-tier", "closed-loop GOP4 (1 Live, 2 Quality, 3 Potato, 4 Fast, 5 FastLite, 6 FastSub35, 7 FastBeat); caller reports coded and written packets", OFFSET(live_tier), AV_OPT_TYPE_INT, {.i64=0}, 0, 7, VE },
 #else
     { "live-tier", "closed-loop GOP4 (1 Live, 2 Quality, 3 Potato, 4 Fast); caller reports coded and written packets", OFFSET(live_tier), AV_OPT_TYPE_INT, {.i64=0}, 0, 4, VE },
