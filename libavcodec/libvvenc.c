@@ -83,7 +83,7 @@ typedef struct VVenCContext {
     uint8_t live_used[256];
     int64_t pts_queue[256];
     unsigned pts_read, pts_write, pts_count;
-    int64_t pts_first, pts_last, dts_last;
+    int64_t pts_first, pts_last, raw_pts_last, dts_last;
     uint64_t packets_out;
     char *level;
     int   tier;
@@ -609,27 +609,30 @@ static av_cold int vvenc_frame(AVCodecContext *avctx, AVPacket *pkt, const AVFra
     VVenCContext *s = avctx->priv_data;
     vvencYUVBuffer *pyuvbuf;
     vvencYUVBuffer yuvbuf;
+    int64_t pts = frame ? frame->pts : AV_NOPTS_VALUE;
+    int slot = -1;
     int ret;
 
     pyuvbuf = NULL;
     if (frame) {
         if (s->live_pts_gop) {
+            if (pts == AV_NOPTS_VALUE || s->pts_count == FF_ARRAY_ELEMS(s->pts_queue))
+                return AVERROR_INVALIDDATA;
+#ifdef VVENC_LIVE_TIMING_VERSION
+            /* A live rate reservation, future-depth slot and display FIFO
+             * must all name the same picture before it can be reordered. */
+            if (s->live_rate && (s->pts_count || s->packets_out)) {
+                int64_t period = av_rescale_q(1, av_inv_q(avctx->framerate), avctx->time_base);
+                if (vvenc_live_next_cts(s->raw_pts_last, s->pts_last, pts, period, 1, &pts))
+                    return AVERROR_INVALIDDATA;
+            }
+#endif
+            if ((s->pts_count || s->packets_out) && pts <= s->pts_last)
+                return AVERROR_INVALIDDATA;
             if (s->live_max_future) {
-                int slot;
                 for (slot = 0; slot < FF_ARRAY_ELEMS(s->live_used) && s->live_used[slot]; slot++);
                 if (slot == FF_ARRAY_ELEMS(s->live_used)) return AVERROR(ENOBUFS);
-                s->live_used[slot] = 1;
-                s->live_cts[slot] = frame->pts;
-                s->live_index[slot] = s->live_submitted++;
             }
-            if (frame->pts == AV_NOPTS_VALUE || s->pts_count == FF_ARRAY_ELEMS(s->pts_queue) ||
-                ((s->pts_count || s->packets_out) && frame->pts <= s->pts_last))
-                return AVERROR_INVALIDDATA;
-            if (!s->pts_count && !s->packets_out)
-                s->pts_first = frame->pts;
-            s->pts_last = frame->pts;
-            s->pts_queue[s->pts_write++ % FF_ARRAY_ELEMS(s->pts_queue)] = frame->pts;
-            s->pts_count++;
         }
         vvenc_YUVBuffer_default(&yuvbuf);
         yuvbuf.liveTrace=s->live_frame_trace;
@@ -657,7 +660,7 @@ static av_cold int vvenc_frame(AVCodecContext *avctx, AVPacket *pkt, const AVFra
         yuvbuf.planes[2].height = frame->height >> 1;
         yuvbuf.planes[2].stride = frame->linesize[2] >> (avctx->pix_fmt != AV_PIX_FMT_YUV420P);
 
-        yuvbuf.cts = frame->pts;
+        yuvbuf.cts = pts;
         yuvbuf.ctsValid = true;
 #ifdef VVENC_LIVE_FRAME_INTRA_VERSION
         yuvbuf.forceIntra = s->live_frame_intra && frame->pict_type == AV_PICTURE_TYPE_I;
@@ -699,10 +702,22 @@ static av_cold int vvenc_frame(AVCodecContext *avctx, AVPacket *pkt, const AVFra
     } else
         return 0;
 
+    if (frame && s->live_pts_gop) {
+        if (slot >= 0) {
+            s->live_used[slot] = 1;
+            s->live_cts[slot] = pts;
+            s->live_index[slot] = s->live_submitted++;
+        }
+        if (!s->pts_count && !s->packets_out)
+            s->pts_first = pts;
+        s->raw_pts_last = frame->pts;
+        s->pts_last = pts;
+        s->pts_queue[s->pts_write++ % FF_ARRAY_ELEMS(s->pts_queue)] = pts;
+        s->pts_count++;
+    }
     if (s->au->payloadUsedSize > 0) {
         int future = -1;
         if (s->live_max_future) {
-            int slot;
             for (slot = 0; slot < FF_ARRAY_ELEMS(s->live_used); slot++)
                 if (s->live_used[slot] && s->live_cts[slot] == s->au->cts) break;
             if (slot == FF_ARRAY_ELEMS(s->live_used)) return AVERROR_INVALIDDATA;
@@ -762,7 +777,8 @@ static av_cold int vvenc_frame(AVCodecContext *avctx, AVPacket *pkt, const AVFra
                 pkt->dts = s->pts_queue[s->pts_read++ % FF_ARRAY_ELEMS(s->pts_queue)];
                 s->pts_count--;
             }
-            if (pkt->dts > pkt->pts || (s->packets_out && pkt->dts <= s->dts_last))
+            if ((s->au->dtsValid && pkt->dts != s->au->dts) ||
+                pkt->dts > pkt->pts || (s->packets_out && pkt->dts <= s->dts_last))
                 return AVERROR_INVALIDDATA;
             s->dts_last = pkt->dts;
             s->packets_out++;

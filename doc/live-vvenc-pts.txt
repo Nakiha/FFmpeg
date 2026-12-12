@@ -11,9 +11,15 @@ time base. RefreshSec=2 is a CTS-grid interval; IntraPeriod remains an RC hint.
 VVenC decides groups before publishing reference lists and coding numbers.
 See the fork's doc/live-pts-gop.md for its supported configuration constraints.
 
-PTS values are passed without nominal-frame quantization. A fixed 256-entry
-timestamp FIFO supplies DTS in coding order, following the input display
-timeline delayed by two pictures. The first two DTS values extrapolate nominal
-intervals before the first PTS. Strictly increasing input PTS, bounded FIFO,
-strictly increasing output DTS and DTS <= PTS are checked. This FIFO contains
-timestamps only, not video buffers. Default libvvenc operation is unchanged.
+Increasing VFR PTS keep their original precision. With live-tier > 0 and
+VVENC_LIVE_TIMING_VERSION, repeated or backwards valid PTS receive a nominal
+interval before rate submission. The output packet carries the effective PTS.
+Callers that key metadata by display time can apply vvenc_live_next_cts before
+send, using the same effective PTS in their ledger and the AVFrame. Missing
+PTS still fail. Serial live-pts-gop requires strictly increasing input PTS.
+
+After a successful encode call the wrapper records the effective PTS in a
+256-entry FIFO. DTS follows the display timeline delayed by two pictures.
+The first two DTS values extrapolate nominal intervals before the first PTS.
+The wrapper cross-checks valid AU DTS, strict monotonicity and DTS <= PTS.
+The FIFO holds timestamps only. Default libvvenc operation is unchanged.
