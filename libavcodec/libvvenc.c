@@ -863,7 +863,7 @@ static const AVOption options[] = {
     { "live-fast-core", "Live/Quality: Tencent-subset fast core (-1 profile default, 0 legacy, 1 fast core)", OFFSET(live_fast_core), AV_OPT_TYPE_INT, {.i64=-1}, -1, 1, VE },
 #endif
     { "live-fast-start", "Live/Quality/Potato: fast first-frame (poc=0) IDR startup mode", OFFSET(live_fast_start), AV_OPT_TYPE_BOOL, {.i64=0}, 0, 1, VE },
-    { "live-strict-maxrate", "Prioritize the live rate target and disable the extra scene-change budget (not a hard size limit)", OFFSET(live_strict_maxrate), AV_OPT_TYPE_BOOL, {.i64=0}, 0, 1, VE },
+    { "live-strict-maxrate", "Prioritize the live rate target with less headroom for scene changes and recovery (soft limit)", OFFSET(live_strict_maxrate), AV_OPT_TYPE_BOOL, {.i64=0}, 0, 1, VE },
     { "live-intra-qp-offset", "Live/Quality/Fast/Potato: I-frame QP offset (-12..12; positive shrinks I-frame)", OFFSET(live_intra_qp_offset), AV_OPT_TYPE_INT, {.i64=0}, -12, 12, VE },
 #ifdef VVENC_LIVE_FORCE_IDR_VERSION
     { "forced-idr", "Live/Quality: encode a requested I picture as a closed IDR", OFFSET(forced_idr), AV_OPT_TYPE_BOOL, {.i64=1}, 0, 1, VE },

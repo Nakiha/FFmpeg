@@ -22,9 +22,10 @@ Closed-loop options
 - live-intra-qp-offset accepts -12..12. Positive offsets request coarser
   intra pictures. Default 0.
 - live-strict-maxrate=1 opts into rate priority on live FastCore profiles.
-  The default 0 allows a separate, shared scene-change allowance. In both
-  cases rc_max_rate targets a rolling five seconds of video in AU order.
-  Prediction errors and unachievable targets can exceed it. Neither mode
+  The default 0 allows extra headroom for scene changes and recovery.
+  Rate priority reduces that headroom and reserves part of it in advance.
+  In both modes rc_max_rate targets a rolling five seconds in video AU
+  order. Protected refreshes and prediction errors can exceed it. Neither mode
   paces transport, drops frames or changes the bits reported to the caller.
   Requires VVENC_LIVE_STRICT_MAXRATE_VERSION for a non-default request.
 - live-frame-intra=1 with forced-idr=1 lets the caller schedule closed IDRs
