@@ -850,23 +850,23 @@ static const AVOption options[] = {
     { "live-qp-feedback", "fork: require per-picture naki_qp_offset metadata in live CQF", OFFSET(live_qp_feedback), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, VE },
     { "live-max-future", "fork: fail if CQF AU release has more than N submitted future pictures (0 disables)", OFFSET(live_max_future), AV_OPT_TYPE_INT, {.i64 = 0}, 0, 10, VE },
 #ifdef VVENC_LIVE_RATE_PROFILE_NAME_VERSION
-    { "live-tier", "closed-loop GOP4 (1 Live, 2 Quality, 3 Potato, 4 CompatFast/Fast, 5 Bvc2Fast/FastLite, 6 Bvc2Balanced/FastSub35, 7 Bvc2Quality/FastBeat, 8 Bvc2Turbo/FastTurbo); caller reports coded and written packets", OFFSET(live_tier), AV_OPT_TYPE_INT, {.i64=0}, 0, 8, VE },
-    { "live-profile", "closed-loop GOP4 canonical profile or legacy alias name (compat_fast, bvc2_turbo, bvc2_fast, bvc2_balanced, bvc2_quality, fast, fast_lite, fast_sub35, fast_beat, live, quality, potato)", OFFSET(live_profile), AV_OPT_TYPE_STRING, {.str = NULL}, 0, 0, VE },
+    { "live-tier", "closed-loop GOP4: 0 off, 5 bvc2_fast, 7 bvc2_quality", OFFSET(live_tier), AV_OPT_TYPE_INT, {.i64=0}, 0, 7, VE },
+    { "live-profile", "closed-loop GOP4: bvc2_fast (fast, fast_lite, live) or bvc2_quality (quality, fast_beat)", OFFSET(live_profile), AV_OPT_TYPE_STRING, {.str = NULL}, 0, 0, VE },
 #elif defined(VVENC_LIVE_RATE_FAST_VARIANTS_VERSION)
     { "live-tier", "closed-loop GOP4 (1 Live, 2 Quality, 3 Potato, 4 Fast, 5 FastLite, 6 FastSub35, 7 FastBeat); caller reports coded and written packets", OFFSET(live_tier), AV_OPT_TYPE_INT, {.i64=0}, 0, 7, VE },
 #else
     { "live-tier", "closed-loop GOP4 (1 Live, 2 Quality, 3 Potato, 4 Fast); caller reports coded and written packets", OFFSET(live_tier), AV_OPT_TYPE_INT, {.i64=0}, 0, 4, VE },
 #endif
     { "live-pictures", "parallel pictures for closed-loop GOP4", OFFSET(live_pictures), AV_OPT_TYPE_INT, {.i64=4}, 4, 8, VE },
-    { "live-crf", "Live/Quality: fractional CRF quality anchor (<0 uses qp)", OFFSET(live_crf), AV_OPT_TYPE_DOUBLE, {.dbl=-1.0}, -1.0, 63.0, VE },
+    { "live-crf", "Live GOP4: fractional CRF quality anchor (<0 uses qp)", OFFSET(live_crf), AV_OPT_TYPE_DOUBLE, {.dbl=-1.0}, -1.0, 63.0, VE },
 #ifdef VVENC_LIVE_FAST_CORE_VERSION
-    { "live-fast-core", "Live/Quality: Tencent-subset fast core (-1 profile default, 0 legacy, 1 fast core)", OFFSET(live_fast_core), AV_OPT_TYPE_INT, {.i64=-1}, -1, 1, VE },
+    { "live-fast-core", "Live GOP4: Tencent-subset fast core (-1 profile default, 0 legacy, 1 fast core)", OFFSET(live_fast_core), AV_OPT_TYPE_INT, {.i64=-1}, -1, 1, VE },
 #endif
-    { "live-fast-start", "Live/Quality/Potato: fast first-frame (poc=0) IDR startup mode", OFFSET(live_fast_start), AV_OPT_TYPE_BOOL, {.i64=0}, 0, 1, VE },
+    { "live-fast-start", "Live GOP4: fast first-frame (poc=0) IDR startup mode", OFFSET(live_fast_start), AV_OPT_TYPE_BOOL, {.i64=0}, 0, 1, VE },
     { "live-strict-maxrate", "Prioritize the live rate target with less headroom for scene changes and recovery (soft limit)", OFFSET(live_strict_maxrate), AV_OPT_TYPE_BOOL, {.i64=0}, 0, 1, VE },
-    { "live-intra-qp-offset", "Live/Quality/Fast/Potato: I-frame QP offset (-12..12; positive shrinks I-frame)", OFFSET(live_intra_qp_offset), AV_OPT_TYPE_INT, {.i64=0}, -12, 12, VE },
+    { "live-intra-qp-offset", "Live GOP4: I-frame QP offset (-12..12; positive shrinks I-frame)", OFFSET(live_intra_qp_offset), AV_OPT_TYPE_INT, {.i64=0}, -12, 12, VE },
 #ifdef VVENC_LIVE_FORCE_IDR_VERSION
-    { "forced-idr", "Live/Quality: encode a requested I picture as a closed IDR", OFFSET(forced_idr), AV_OPT_TYPE_BOOL, {.i64=1}, 0, 1, VE },
+    { "forced-idr", "Live GOP4: encode a requested I picture as a closed IDR", OFFSET(forced_idr), AV_OPT_TYPE_BOOL, {.i64=1}, 0, 1, VE },
 #endif
     { "live-frame-intra", "Caller schedules refreshes after startup (closed IDR in Live/Quality, ordinary I in serial live mode)", OFFSET(live_frame_intra), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, VE },
     { "vvenc-params", "set the vvenc configuration using a :-separated list of key=value parameters", OFFSET(vvenc_opts), AV_OPT_TYPE_DICT, { 0 }, 0, 0, VE },

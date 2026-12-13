@@ -8,9 +8,11 @@ av_vvenc_live_written. A standalone CLI does not provide this feedback loop.
 
 Closed-loop options
 -------------------
-- live-tier selects 0 (off), 1 (live), 2 (quality), 3 (potato),
-  4 (compat_fast), 5 (bvc2_fast), 6 (bvc2_balanced), 7 (bvc2_quality)
-  or 8 (bvc2_turbo). A nonzero tier and live-profile must agree.
+- live-tier selects 0 (off), 5 (bvc2_fast), or 7 (bvc2_quality).
+  No other numeric IDs are valid. A nonzero tier and live-profile must agree.
+- live-profile accepts bvc2_fast (fast, fast_lite, live) or bvc2_quality
+  (quality, fast_beat). With profile API v2 the short names fast and quality
+  select the BVC2 configurations. Retired tiers do not silently fall back.
 - A parallel profile requires live-pts-gop=1, live-max-future=10,
   live-qp-feedback=0, bit_rate=0, rc_max_rate in 10000..100000000 bits/s,
   yuv420p, a 1/90000 time base, BT.709 or unspecified color properties,
