@@ -71,6 +71,7 @@ typedef struct VVenCContext {
     char *live_profile;
     double live_crf;
     int   live_fast_core;
+    int   live_alf;
     int   live_fast_start;
     int   live_intra_qp_offset;
     int   live_strict_maxrate;
@@ -446,6 +447,11 @@ static av_cold int vvenc_init(AVCodecContext *avctx)
         if (s->live_fast_core >= 0)
             params.m_liveFastCore = s->live_fast_core;
 #endif
+        if (s->live_alf >= 0) {
+            if (s->live_alf && !params.m_liveFastCore)
+                return AVERROR(EINVAL);
+            params.m_alf = s->live_alf != 0;
+        }
 #ifdef VVENC_LIVE_FAST_FIRST_FRAME_VERSION
         params.m_liveFastFirstFrame = s->live_fast_start != 0;
 #else
@@ -481,7 +487,7 @@ static av_cold int vvenc_init(AVCodecContext *avctx)
         if (s->live_fast_core >= 0)
             return AVERROR(EINVAL);
 #endif
-        if (s->live_fast_start || s->live_intra_qp_offset || s->live_strict_maxrate)
+        if (s->live_fast_start || s->live_alf >= 0 || s->live_intra_qp_offset || s->live_strict_maxrate)
             return AVERROR(EINVAL);
     }
     if (s->live_max_future && (!s->live_pts_gop || avctx->bit_rate ||
@@ -862,6 +868,7 @@ static const AVOption options[] = {
 #ifdef VVENC_LIVE_FAST_CORE_VERSION
     { "live-fast-core", "Live GOP4: Tencent-subset fast core (-1 profile default, 0 legacy, 1 fast core)", OFFSET(live_fast_core), AV_OPT_TYPE_INT, {.i64=-1}, -1, 1, VE },
 #endif
+    { "live-alf", "Live GOP4: inter-anchor luma ALF (-1 profile default, 0 off, 1 on)", OFFSET(live_alf), AV_OPT_TYPE_INT, {.i64=-1}, -1, 1, VE },
     { "live-fast-start", "Live GOP4: fast first-frame (poc=0) IDR startup mode", OFFSET(live_fast_start), AV_OPT_TYPE_BOOL, {.i64=0}, 0, 1, VE },
     { "live-strict-maxrate", "Prioritize the live rate target with less headroom for scene changes and recovery (soft limit)", OFFSET(live_strict_maxrate), AV_OPT_TYPE_BOOL, {.i64=0}, 0, 1, VE },
     { "live-intra-qp-offset", "Live GOP4: I-frame QP offset (-12..12; positive shrinks I-frame)", OFFSET(live_intra_qp_offset), AV_OPT_TYPE_INT, {.i64=0}, -12, 12, VE },
