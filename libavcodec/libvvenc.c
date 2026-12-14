@@ -75,6 +75,7 @@ typedef struct VVenCContext {
     int   live_fast_start;
     int   live_intra_qp_offset;
     int   live_strict_maxrate;
+    int   live_idr_extra_pct;
     int   forced_idr;
     AVVvencOpenStats open_stats;
 #ifdef VVENC_LIVE_RATE_VERSION
@@ -518,6 +519,13 @@ static av_cold int vvenc_init(AVCodecContext *avctx)
         if (s->live_intra_qp_offset)
             return AVERROR(ENOSYS);
 #endif
+#ifdef VVENC_LIVE_IDR_EXTRA_VERSION
+        if (s->live_idr_extra_pct >= 0 && vvenc_live_rate_set_idr_extra_pct(s->live_rate, s->live_idr_extra_pct))
+            return AVERROR(EINVAL);
+#else
+        if (s->live_idr_extra_pct >= 0)
+            return AVERROR(ENOSYS);
+#endif
 #else
         return AVERROR(ENOSYS);
 #endif
@@ -528,7 +536,7 @@ static av_cold int vvenc_init(AVCodecContext *avctx)
         if (s->live_fast_core >= 0)
             return AVERROR(EINVAL);
 #endif
-        if (s->live_fast_start || s->live_alf >= 0 || s->live_intra_qp_offset || s->live_strict_maxrate)
+        if (s->live_fast_start || s->live_alf >= 0 || s->live_intra_qp_offset || s->live_strict_maxrate || s->live_idr_extra_pct >= 0)
             return AVERROR(EINVAL);
     }
     if (s->live_max_future && (!s->live_pts_gop || avctx->bit_rate ||
@@ -913,6 +921,7 @@ static const AVOption options[] = {
     { "live-fast-start", "Live GOP4: fast first-frame (poc=0) IDR startup mode", OFFSET(live_fast_start), AV_OPT_TYPE_BOOL, {.i64=0}, 0, 1, VE },
     { "live-strict-maxrate", "Prioritize the live rate target with less headroom for scene changes and recovery (soft limit)", OFFSET(live_strict_maxrate), AV_OPT_TYPE_BOOL, {.i64=0}, 0, 1, VE },
     { "live-intra-qp-offset", "Live GOP4: I-frame QP offset (-12..12; positive shrinks I-frame)", OFFSET(live_intra_qp_offset), AV_OPT_TYPE_INT, {.i64=0}, -12, 12, VE },
+    { "live-idr-extra-pct", "Live GOP4: extra soft-cap budget for periodic IDRs (-1 profile default 8 on FastCore, 0 off, 1..25% of maxrate)", OFFSET(live_idr_extra_pct), AV_OPT_TYPE_INT, {.i64=-1}, -1, 25, VE },
 #ifdef VVENC_LIVE_FORCE_IDR_VERSION
     { "forced-idr", "Live GOP4: encode a requested I picture as a closed IDR", OFFSET(forced_idr), AV_OPT_TYPE_BOOL, {.i64=1}, 0, 1, VE },
 #endif
