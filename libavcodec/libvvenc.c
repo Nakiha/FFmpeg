@@ -195,42 +195,85 @@ static void vvenc_set_verbository(vvenc_config *params)
 static void vvenc_set_pic_format(AVCodecContext *avctx, vvenc_config *params)
 {
     params->m_internChromaFormat = VVENC_CHROMA_420;
-    params->m_inputBitDepth[0]   = avctx->pix_fmt == AV_PIX_FMT_YUV420P ? 8 : 10;
+    params->m_inputBitDepth[0]   = (avctx->pix_fmt == AV_PIX_FMT_YUV420P || avctx->pix_fmt == AV_PIX_FMT_YUVJ420P) ? 8 : 10;
 }
 
-static void vvenc_set_color_format(AVCodecContext *avctx, vvenc_config *params)
+static int vvenc_set_color_format(AVCodecContext *avctx, vvenc_config *params, int live_8bit)
 {
-    if (avctx->color_primaries != AVCOL_PRI_UNSPECIFIED)
-        params->m_colourPrimaries = (int) avctx->color_primaries;
-    if (avctx->colorspace != AVCOL_SPC_UNSPECIFIED)
-        params->m_matrixCoefficients = (int) avctx->colorspace;
-    if (avctx->color_trc != AVCOL_TRC_UNSPECIFIED) {
-        params->m_transferCharacteristics = (int) avctx->color_trc;
+    int have_color_meta = 0;
 
-        if (avctx->color_trc == AVCOL_TRC_SMPTE2084)
-            params->m_HdrMode = (avctx->color_primaries == AVCOL_PRI_BT2020) ?
-                                VVENC_HDR_PQ_BT2020 : VVENC_HDR_PQ;
-        else if (avctx->color_trc == AVCOL_TRC_BT2020_10 || avctx->color_trc == AVCOL_TRC_ARIB_STD_B67)
-            params->m_HdrMode = (avctx->color_trc == AVCOL_TRC_BT2020_10 ||
-                                 avctx->color_primaries == AVCOL_PRI_BT2020 ||
-                                 avctx->colorspace == AVCOL_SPC_BT2020_NCL ||
-                                 avctx->colorspace == AVCOL_SPC_BT2020_CL) ?
-                                VVENC_HDR_HLG_BT2020 : VVENC_HDR_HLG;
+    params->m_colourPrimaries         = 2;
+    params->m_matrixCoefficients      = 2;
+    params->m_transferCharacteristics = 2;
+    params->m_videoFullRangeFlag      = false;
+    params->m_colourDescriptionPresent = false;
+
+    if (avctx->color_primaries != AVCOL_PRI_UNSPECIFIED) {
+        int pri = (int) avctx->color_primaries;
+        if (pri < 0 || (pri > 12 && pri != 22))
+            return AVERROR(EINVAL);
+        params->m_colourPrimaries = pri;
+        have_color_meta = 1;
+    }
+    if (avctx->colorspace != AVCOL_SPC_UNSPECIFIED) {
+        int spc = (int) avctx->colorspace;
+        if (spc < 0 || spc > 14)
+            return AVERROR(EINVAL);
+        params->m_matrixCoefficients = spc;
+        have_color_meta = 1;
+    }
+    if (avctx->color_trc != AVCOL_TRC_UNSPECIFIED) {
+        int trc = (int) avctx->color_trc;
+        if (trc < 0 || trc > 18)
+            return AVERROR(EINVAL);
+        params->m_transferCharacteristics = trc;
+        have_color_meta = 1;
+
+        if (!live_8bit) {
+            if (avctx->color_trc == AVCOL_TRC_SMPTE2084)
+                params->m_HdrMode = (avctx->color_primaries == AVCOL_PRI_BT2020) ?
+                                    VVENC_HDR_PQ_BT2020 : VVENC_HDR_PQ;
+            else if (avctx->color_trc == AVCOL_TRC_BT2020_10 || avctx->color_trc == AVCOL_TRC_ARIB_STD_B67)
+                params->m_HdrMode = (avctx->color_trc == AVCOL_TRC_BT2020_10 ||
+                                     avctx->color_primaries == AVCOL_PRI_BT2020 ||
+                                     avctx->colorspace == AVCOL_SPC_BT2020_NCL ||
+                                     avctx->colorspace == AVCOL_SPC_BT2020_CL) ?
+                                    VVENC_HDR_HLG_BT2020 : VVENC_HDR_HLG;
+        }
     }
 
-    if (avctx->color_range == AVCOL_RANGE_JPEG)
+    if (avctx->color_range == AVCOL_RANGE_JPEG || avctx->pix_fmt == AV_PIX_FMT_YUVJ420P) {
         params->m_videoFullRangeFlag = true;
-    else if (avctx->color_range == AVCOL_RANGE_MPEG)
+        have_color_meta = 1;
+    } else if (avctx->color_range == AVCOL_RANGE_MPEG) {
         params->m_videoFullRangeFlag = false;
+        have_color_meta = 1;
+    }
 
-    if (params->m_HdrMode == VVENC_HDR_OFF &&
-        (avctx->color_primaries != AVCOL_PRI_UNSPECIFIED ||
-         avctx->colorspace != AVCOL_SPC_UNSPECIFIED ||
-         avctx->color_trc != AVCOL_TRC_UNSPECIFIED ||
-         avctx->color_range == AVCOL_RANGE_JPEG)) {
+    if (params->m_HdrMode == VVENC_HDR_OFF && have_color_meta) {
         params->m_vuiParametersPresent = 1;
         params->m_colourDescriptionPresent = true;
     }
+
+    if (avctx->chroma_sample_location >= AVCHROMA_LOC_LEFT &&
+        avctx->chroma_sample_location <= AVCHROMA_LOC_BOTTOM) {
+        params->m_vuiParametersPresent = 1;
+        params->m_chromaLocInfoPresent = 1;
+        params->m_chromaSampleLocType  = (int) avctx->chroma_sample_location - 1;
+    }
+
+    if (avctx->sample_aspect_ratio.num > 0 && avctx->sample_aspect_ratio.den > 0) {
+        int sw = 0, sh = 0;
+        av_reduce(&sw, &sh, avctx->sample_aspect_ratio.num, avctx->sample_aspect_ratio.den, 65535);
+        if (sw > 0 && sh > 0 && sw != sh) {
+            params->m_vuiParametersPresent   = 1;
+            params->m_aspectRatioInfoPresent = true;
+            params->m_aspectRatioIdc         = 255;
+            params->m_sarWidth               = sw;
+            params->m_sarHeight              = sh;
+        }
+    }
+    return 0;
 }
 
 static void vvenc_set_framerate(AVCodecContext *avctx, vvenc_config *params)
@@ -400,7 +443,9 @@ static av_cold int vvenc_init(AVCodecContext *avctx)
 
     vvenc_set_pic_format(avctx, &params);
 
-    vvenc_set_color_format(avctx, &params);
+    ret = vvenc_set_color_format(avctx, &params, 0);
+    if (ret != 0)
+        return ret;
 
     ret = vvenc_parse_vvenc_params(avctx, &params);
     if (ret != 0)
@@ -426,15 +471,11 @@ static av_cold int vvenc_init(AVCodecContext *avctx)
             avctx->rc_max_rate > 100000000 || avctx->pix_fmt != AV_PIX_FMT_YUV420P ||
             avctx->time_base.num != 1 || avctx->time_base.den != 90000 ||
             (avctx->flags & (AV_CODEC_FLAG_PASS1 | AV_CODEC_FLAG_PASS2)) || av_dict_count(s->vvenc_opts) ||
-            (avctx->color_primaries != AVCOL_PRI_UNSPECIFIED && avctx->color_primaries != AVCOL_PRI_BT709) ||
-            (avctx->color_trc != AVCOL_TRC_UNSPECIFIED && avctx->color_trc != AVCOL_TRC_BT709) ||
-            (avctx->colorspace != AVCOL_SPC_UNSPECIFIED && avctx->colorspace != AVCOL_SPC_BT709) ||
             vvenc_live_rate_profile(&params,s->live_tier,avctx->thread_count,s->live_pictures))
             return AVERROR(EINVAL);
-        if (avctx->color_range == AVCOL_RANGE_JPEG)
-            params.m_videoFullRangeFlag = true;
-        else if (avctx->color_range == AVCOL_RANGE_MPEG)
-            params.m_videoFullRangeFlag = false;
+        ret = vvenc_set_color_format(avctx, &params, 1);
+        if (ret != 0)
+            return ret;
 #ifdef VVENC_LIVE_FORCE_IDR_VERSION
         params.m_liveFrameIntra = s->live_frame_intra;
         if (s->live_frame_intra && !s->forced_idr)
