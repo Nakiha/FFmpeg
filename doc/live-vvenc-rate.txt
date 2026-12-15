@@ -8,6 +8,10 @@ av_vvenc_live_written. A standalone CLI does not provide this feedback loop.
 
 Closed-loop options
 -------------------
+- live-inter-threads defaults to 0, keeping all workers available. Parallel
+  FastCore accepts 2 through thread_count - 1 to park the other workers
+  between I pictures. The thread_count limit still applies during an I
+  picture. This does not change CPU affinity or the feedback contract.
 - live-tier selects 0 (off), 5 (bvc2_fast), or 7 (bvc2_quality).
   No other numeric IDs are valid. A nonzero tier and live-profile must agree.
 - live-profile accepts bvc2_fast (fast, fast_lite, live) or bvc2_quality

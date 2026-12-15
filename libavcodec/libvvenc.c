@@ -73,6 +73,7 @@ typedef struct VVenCContext {
     int   live_fast_core;
     int   live_alf;
     int   live_fast_start;
+    int   live_inter_threads;
     int   live_intra_qp_offset;
     int   live_strict_maxrate;
     int   live_idr_extra_pct;
@@ -500,6 +501,16 @@ static av_cold int vvenc_init(AVCodecContext *avctx)
         if (s->live_fast_start)
             return AVERROR(ENOSYS);
 #endif
+        if (s->live_inter_threads) {
+#ifdef VVENC_LIVE_INTER_THREADS_VERSION
+            if (!params.m_liveFastCore || s->live_inter_threads < 2 ||
+                s->live_inter_threads >= params.m_numThreads)
+                return AVERROR(EINVAL);
+            params.m_liveInterThreads = s->live_inter_threads;
+#else
+            return AVERROR(ENOSYS);
+#endif
+        }
         double crf = s->live_crf >= 0.0 ? s->live_crf : (double)s->qp;
         if (!isfinite(crf) || crf < 0.0 || crf > 63.0)
             return AVERROR(EINVAL);
@@ -536,7 +547,7 @@ static av_cold int vvenc_init(AVCodecContext *avctx)
         if (s->live_fast_core >= 0)
             return AVERROR(EINVAL);
 #endif
-        if (s->live_fast_start || s->live_alf >= 0 || s->live_intra_qp_offset || s->live_strict_maxrate || s->live_idr_extra_pct >= 0)
+        if (s->live_inter_threads || s->live_fast_start || s->live_alf >= 0 || s->live_intra_qp_offset || s->live_strict_maxrate || s->live_idr_extra_pct >= 0)
             return AVERROR(EINVAL);
     }
     if (s->live_max_future && (!s->live_pts_gop || avctx->bit_rate ||
@@ -919,6 +930,7 @@ static const AVOption options[] = {
 #endif
     { "live-alf", "Live GOP4: inter-anchor luma ALF (-1 profile default, 0 off, 1 on)", OFFSET(live_alf), AV_OPT_TYPE_INT, {.i64=-1}, -1, 1, VE },
     { "live-fast-start", "Live GOP4: fast first-frame (poc=0) IDR startup mode", OFFSET(live_fast_start), AV_OPT_TYPE_BOOL, {.i64=0}, 0, 1, VE },
+    { "live-inter-threads", "Live FastCore workers outside I pictures (0 uses all encoder threads)", OFFSET(live_inter_threads), AV_OPT_TYPE_INT, {.i64=0}, 0, 63, VE },
     { "live-strict-maxrate", "Prioritize the live rate target with less headroom for scene changes and recovery (soft limit)", OFFSET(live_strict_maxrate), AV_OPT_TYPE_BOOL, {.i64=0}, 0, 1, VE },
     { "live-intra-qp-offset", "Live GOP4: I-frame QP offset (-12..12; positive shrinks I-frame)", OFFSET(live_intra_qp_offset), AV_OPT_TYPE_INT, {.i64=0}, -12, 12, VE },
     { "live-idr-extra-pct", "Live GOP4: extra soft-cap budget for periodic IDRs (-1 profile default 8 on FastCore, 0 off, 1..25% of maxrate)", OFFSET(live_idr_extra_pct), AV_OPT_TYPE_INT, {.i64=-1}, -1, 25, VE },
